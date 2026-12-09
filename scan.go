@@ -349,9 +349,18 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		exp = v
 	}
 
+	// z.exp is at most zero here: it only holds the number of digits
+	// after the radix point. Make sure that applying the exponent
+	// leaves both z.exp and the adjusted exponent representable.
 	if neg {
+		if exp > uint64(arith.MaxInt)+1-uint64(-z.exp) {
+			return Underflow
+		}
 		z.exp -= int(exp)
 	} else {
+		if exp > uint64(arith.MaxInt)+uint64(-z.exp)-uint64(z.precision-1) {
+			return Overflow
+		}
 		z.exp += int(exp)
 	}
 	return nil
