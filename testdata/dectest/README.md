@@ -32,21 +32,13 @@ are reported as skips. To include long-running cases, set
 DECIMAL_EXHAUSTIVE=1 and remove -short. Run that option separately with
 appropriate time and memory limits.
 
-## Generated NaN diagnostics
+## NaN comparisons
 
-Strict comparison is the default. The diagnostics count is a subset of
-the failures where decTest expects a plain positive quiet NaN and the
-package supplies an operation-specific numeric code through Payload().
-For zero divided by zero, decTest names Division_undefined and the
-package records both DivisionUndefined and InvalidOperation.
+The runner checks the sign, NaN class, payload and status of every NaN
+result. There is no exception list for generated operation codes.
+DECIMAL_ALLOW_DIAGNOSTICS no longer suppresses failures.
 
-To check the library's diagnostic convention separately, run
-
-```sh
-DECIMAL_REQUIRE_FIXTURES=1 DECIMAL_ALLOW_DIAGNOSTICS=1 go test -count=1 -short -v -run '^TestDecTests$' .
-```
-
-This opt-in run counts recognized differences under diagnostics instead
-of failed. They remain in checked. It checks the operation, operands,
-code, sign, NaN class and flags. Unexpected codes, propagated payload
-differences and failed conversions still fail the run.
+For zero divided by zero, decTest names Division_undefined. The package
+records both DivisionUndefined and the corresponding InvalidOperation
+signal. The runner requires exactly those flags and retains the original
+fixture text in failure messages.
