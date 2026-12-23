@@ -14,6 +14,13 @@ import (
 // first failing operation does not hide the rest of the corpus.
 func Test(t *testing.T, file string) {
 	t.Helper()
+	TestFile(t, file)
+}
+
+// TestFile runs Test and reports how many records were checked and
+// skipped. A directive-only index file contributes zero to both totals.
+func TestFile(t *testing.T, file string) (checked, skipped int) {
+	t.Helper()
 	f, err := os.Open(file)
 	if err != nil {
 		t.Fatal(err)
@@ -26,9 +33,7 @@ func Test(t *testing.T, file string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if totals.checked == 0 {
-		t.Skip("no executable cases in this file")
-	}
+	return totals.checked, totals.skipped
 }
 
 type counts struct {
@@ -169,8 +174,12 @@ func evaluate(c *Case) error {
 	if c.Prec < MinPrecision {
 		return fmt.Errorf("invalid precision %d", c.Prec)
 	}
-	ctx := Context{DecNumberLimits: true, Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale,
-		MinScaleSet: c.zeroMin, MaxScaleSet: c.zeroMax}
+	ctx := Context{
+		Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode,
+		MinScale: c.MinScale, MaxScale: c.MaxScale,
+		MinScaleSet: c.zeroMin, MaxScaleSet: c.zeroMax,
+		DecNumberLimits: true,
+	}
 	z := WithContext(ctx)
 	if c.Op == OpToSci || c.Op == OpToEng {
 		// Pass malformed literals to the parser intact and check its status.
