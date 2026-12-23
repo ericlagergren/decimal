@@ -3018,8 +3018,12 @@ func (c Context) Sin(z, x *Big) *Big {
 	}
 
 	if x.isZero() {
-		// sin(0) = 0
-		return z.setZero(0, 0)
+		// sin(±0) = ±0
+		return z.setZero(x.form&signbit, 0)
+	}
+
+	if x.adjusted() < -1 {
+		return c.smallAngle(z, x, false)
 	}
 
 	// Sin(x) = Cos(pi/2 - x)
@@ -3030,6 +3034,45 @@ func (c Context) Sin(z, x *Big) *Big {
 	putDec(pi2)
 
 	return c.finish(z)
+}
+
+// smallAngle evaluates sin(x) or tan(x) directly for |x| < 0.1.
+// Subtracting x from pi/2 or 1 from sec(x)^2 loses significant
+// digits near zero.
+func (c Context) smallAngle(z, x *Big, tangent bool) *Big {
+	// When the cubic correction lies beyond both the input and
+	// output digits, only its sign matters for rounding and ties.
+	digits := max(x.Precision(), c.precision())
+	if x.adjusted() < -(digits/2 + 2) {
+		delta := New(1, digits+2-x.adjusted())
+		delta.CopySign(delta, x)
+		if tangent {
+			return c.Add(z, x, delta)
+		}
+		return c.Sub(z, x, delta)
+	}
+
+	// sin(x) = x - x^3/3! + x^5/5! - ...
+	// Keep the intermediate powers outside the caller's scale limits.
+	ctx := Context{Precision: c.precision() + 2*defaultExtraPrecision}
+	var sum, term, x2, divisor Big
+	ctx.Mul(&x2, x, x)
+	x2.CopyNeg(&x2)
+	term.Copy(x)
+	sum.Copy(x)
+	for n := uint64(2); ; n += 2 {
+		ctx.Mul(&term, &term, &x2)
+		ctx.Quo(&term, &term, divisor.SetUint64(n*(n+1)))
+		ctx.Add(&sum, &sum, &term)
+		if !term.IsFinite() || term.isZero() || term.adjusted() < sum.adjusted()-ctx.Precision {
+			break
+		}
+	}
+	if tangent {
+		ctx.Quo(&sum, &sum, ctx.Cos(&x2, x))
+	}
+	z.Context.Conditions |= Inexact | Rounded
+	return c.Set(z, &sum)
 }
 
 // Sub sets z to x - y and returns z.
@@ -3096,9 +3139,22 @@ func (c Context) Tan(z, x *Big) *Big {
 		return z.SetNaN(false)
 	}
 
+	if x.isZero() {
+		return z.setZero(x.form&signbit, 0)
+	}
+	if x.adjusted() < -1 {
+		return c.smallAngle(z, x, true)
+	}
+
 	ctx := c.dup()
 	ctx.Precision += defaultExtraPrecision
 
+	// Argument reduction writes z. Preserve the original angle for
+	// both reduction and the precision adjustment near pi/2.
+	if z == x {
+		x = getDec(ctx).Copy(x)
+		defer putDec(x)
+	}
 	x0, ok := ctx.prepTan(z, x)
 	if !ok {
 		z.Context.Conditions |= InvalidOperation
@@ -3144,11 +3200,6 @@ func (c Context) Tan(z, x *Big) *Big {
 }
 
 func (c Context) prepTan(z, x *Big) (*Big, bool) {
-	if z == x {
-		x = getDec(c)
-		defer putDec(x)
-	}
-
 	if pi2 := c.pi2(z); x.CmpAbs(pi2) >= 0 {
 		// For tan to work correctly the input must be in (-2pi,
 		// 2pi)
