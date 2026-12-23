@@ -3072,8 +3072,12 @@ func (c Context) Sin(z, x *Big) *Big {
 	}
 
 	if x.isZero() {
-		// sin(0) = 0
-		return z.setZero(0, 0)
+		// sin(±0) = ±0
+		return z.setZero(x.form&signbit, 0)
+	}
+
+	if x.adjusted() < -1 {
+		return c.smallAngle(z, x, false)
 	}
 
 	// Sin(x) = Cos(pi/2 - x)
@@ -3084,6 +3088,94 @@ func (c Context) Sin(z, x *Big) *Big {
 	putDec(pi2)
 
 	return c.finish(z)
+}
+
+// smallAngle evaluates sin(x) or tan(x) directly for |x| < 0.1.
+// Subtracting x from pi/2 or 1 from sec(x)^2 loses significant
+// digits near zero.
+func (c Context) smallAngle(z, x *Big, tangent bool) *Big {
+	// When the cubic correction lies beyond both the input and
+	// output digits, only its sign matters for rounding and ties.
+	digits := max(x.Precision(), c.precision())
+	if x.adjusted() < -(digits/2 + 2) {
+		delta := New(1, digits+2-x.adjusted())
+		sign := x.form
+		if !tangent {
+			sign ^= signbit
+		}
+		z.form = c.add(z, x, x.form, delta, sign)
+		return c.finishAngle(z)
+	}
+
+	// A higher-order correction can be lost even when the cubic
+	// term survives. Retry if a perturbation of the last two working
+	// digits could change the rounded value or subnormal status.
+	for p := digits + 2*defaultExtraPrecision; p <= MaxPrecision; p *= 2 {
+		ctx := Context{Precision: p}
+		var sum, lo, hi Big
+		ctx.angleSeries(&sum, x, tangent)
+		if !sum.IsFinite() {
+			return z.setNaN(InvalidOperation, qnan, sin)
+		}
+		delta := New(1, p-3-sum.adjusted())
+		c.finishAngle(ctx.Sub(&lo, &sum, delta))
+		c.finishAngle(ctx.Add(&hi, &sum, delta))
+		if lo.Cmp(&hi) == 0 && lo.Context.Conditions == hi.Context.Conditions {
+			z.Context.Conditions |= lo.Context.Conditions
+			return z.Copy(&lo)
+		}
+	}
+	return z.setNaN(InvalidOperation|InsufficientStorage, qnan, sin)
+}
+
+// angleSeries evaluates sin(x) = x - x^3/3! + x^5/5! - ... with
+// intermediate powers outside the caller's scale limits.
+func (ctx Context) angleSeries(sum, x *Big, tangent bool) {
+	var term, x2, divisor Big
+	ctx.Mul(&x2, x, x)
+	x2.CopyNeg(&x2)
+	term.Copy(x)
+	sum.Copy(x)
+	for n := uint64(2); ; n += 2 {
+		ctx.Mul(&term, &term, &x2)
+		ctx.Quo(&term, &term, divisor.SetUint64(n*(n+1)))
+		ctx.Add(sum, sum, &term)
+		if !term.IsFinite() || term.isZero() || term.adjusted() < sum.adjusted()-ctx.Precision {
+			break
+		}
+	}
+	if tangent {
+		ctx.Quo(sum, sum, ctx.Cos(&x2, x))
+	}
+}
+
+// finishAngle rounds a nonzero small-angle result once. For subnormals
+// the unit in the last place is fixed, even across a carry.
+func (c Context) finishAngle(z *Big) *Big {
+	z.Context.Conditions |= Inexact | Rounded
+	if z.adjusted() >= c.emin() {
+		return c.round(z)
+	}
+
+	tiny := c.etiny()
+	z.Context.Conditions |= Subnormal | Underflow
+	if z.adjusted() < tiny {
+		// Distinguish the two sides of half a unit before discarding
+		// the entire coefficient. This also avoids a huge divisor.
+		cmp := z.CmpAbs(New(5, 1-tiny))
+		if c.RoundingMode.needsInc(false, cmp, !z.Signbit()) {
+			return z.setTriple(1, z.form, tiny)
+		}
+		z.Context.Conditions |= Clamped
+		return z.setZero(z.form, tiny)
+	}
+
+	c.Quantize(z, -tiny)
+	if z.exp > tiny {
+		c.shiftl(z, 1)
+		z.exp = tiny
+	}
+	return z
 }
 
 // Sub sets z to x - y and returns z.
@@ -3150,9 +3242,22 @@ func (c Context) Tan(z, x *Big) *Big {
 		return z.SetNaN(false)
 	}
 
+	if x.isZero() {
+		return z.setZero(x.form&signbit, 0)
+	}
+	if x.adjusted() < -1 {
+		return c.smallAngle(z, x, true)
+	}
+
 	ctx := c.dup()
 	ctx.Precision += defaultExtraPrecision
 
+	// Argument reduction writes z. Preserve the original angle for
+	// both reduction and the precision adjustment near pi/2.
+	if z == x {
+		x = getDec(ctx).Copy(x)
+		defer putDec(x)
+	}
 	x0, ok := ctx.prepTan(z, x)
 	if !ok {
 		z.Context.Conditions |= InvalidOperation
@@ -3198,11 +3303,6 @@ func (c Context) Tan(z, x *Big) *Big {
 }
 
 func (c Context) prepTan(z, x *Big) (*Big, bool) {
-	if z == x {
-		x = getDec(c)
-		defer putDec(x)
-	}
-
 	if pi2 := c.pi2(z); x.CmpAbs(pi2) >= 0 {
 		// For tan to work correctly the input must be in (-2pi,
 		// 2pi)
