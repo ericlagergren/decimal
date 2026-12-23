@@ -40,8 +40,9 @@ type decomposer interface {
 // Decompose returns the internal decimal state into parts.
 // If the provided buf has sufficient capacity, buf may be returned as the coefficient with
 // the value set and length set as appropriate.
+// Decompose panics if a finite exponent does not fit in an int32.
 func (z *Big) Decompose(buf []byte) (form byte, negative bool, coefficient []byte, exponent int32) {
-	negative = z.Sign() < 0
+	negative = z.Signbit()
 	switch {
 	case z.IsInf(0):
 		form = 1
@@ -53,7 +54,7 @@ func (z *Big) Decompose(buf []byte) (form byte, negative bool, coefficient []byt
 	if !z.IsFinite() {
 		panic("expected number to be finite")
 	}
-	if z.exp > math.MaxInt32 {
+	if z.exp < math.MinInt32 || z.exp > math.MaxInt32 {
 		panic("exponent exceeds max size")
 	}
 	exponent = int32(z.exp)
@@ -83,14 +84,14 @@ func (z *Big) Compose(form byte, negative bool, coefficient []byte, exponent int
 		z.SetInf(negative)
 		return nil
 	case 2:
-		z.SetNaN(false)
+		z.SetNaN(false).SetSignbit(negative)
 		return nil
 	}
-	bigc := &big.Int{}
-	bigc.SetBytes(coefficient)
-	z.SetBigMantScale(bigc, -int(exponent))
-	if negative {
-		z.Neg(z)
-	}
+	// Composition is exact regardless of the receiver's arithmetic context.
+	// Set the exponent directly to avoid negating MinInt32 on 32-bit hosts.
+	var mant big.Int
+	z.SetBigMantScale(mant.SetBytes(coefficient), 0)
+	z.exp = int(exponent)
+	z.SetSignbit(negative)
 	return nil
 }
