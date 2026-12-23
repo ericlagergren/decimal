@@ -328,8 +328,8 @@ func (c Context) Acos(z, x *Big) *Big {
 		return z
 	}
 
-	cmp1 := cmpAbsInt(x, 1)
-	if x.IsInf(0) || cmp1 > 0 {
+	cmp1 := x.CmpAbs(one.get())
+	if cmp1 > 0 {
 		z.Context.Conditions |= InvalidOperation
 		return z.SetNaN(false)
 	}
@@ -374,18 +374,15 @@ func (c Context) Asin(z, x *Big) *Big {
 		return z
 	}
 
-	cmp1 := cmpAbsInt(x, 1)
-	if x.IsInf(0) || cmp1 > 0 {
+	cmp1 := x.CmpAbs(one.get())
+	if cmp1 > 0 {
 		z.Context.Conditions |= InvalidOperation
 		return z.SetNaN(false)
 	}
 
 	if cmp1 == 0 {
-		c.pi2(z)
-		if x.Signbit() {
-			z.SetSignbit(true)
-		}
-		return z
+		neg := x.Signbit()
+		return c.pi2(z).SetSignbit(neg)
 	}
 
 	ctx := c.dup()
@@ -429,16 +426,15 @@ func (c Context) Atan(z, x *Big) *Big {
 	}
 
 	if x.IsInf(0) {
-		c.pi2(z)
-		z.form |= x.form & signbit
-		return z
+		neg := x.Signbit()
+		return c.pi2(z).SetSignbit(neg)
 	}
 
 	ctx := c.dup()
 	ctx.Precision += defaultExtraPrecision
 
-	// when x <-1 we use -atan(-x) instead
-	if cmpInt(x, -1) < 0 {
+	// Reduce negative arguments by symmetry before choosing a segment.
+	if x.Sign() < 0 {
 		z.CopyNeg(x)       //       -x
 		ctx.Atan(z, z)     //  atan(-x)
 		return c.Neg(z, z) // -atan(-x)
@@ -487,7 +483,7 @@ func (c Context) prepAtan(z, x *Big) (y, ySq, ySqPlus1 *Big, segment, halved int
 	// if |x| > 1 then set x = 1/x
 	segment = 0
 	switch {
-	case cmpAbsInt(x, 1) > 0:
+	case x.CmpAbs(one.get()) > 0:
 		segment = 2
 		c.Quo(z, one.get(), x)
 	case x.CmpAbs(sqrt3_3) > 0:
@@ -618,11 +614,12 @@ func (c Context) getAtanQ(x2p1 *Big) SplitFunc {
 func (c Context) Atan2(z, y, x *Big) *Big {
 	if debug {
 		x.validate()
+		y.validate()
 	}
 	if z.invalidContext(c) {
 		return z
 	}
-	if z.checkNaNs(x, x, atan) {
+	if z.checkNaNs(y, x, atan2) {
 		return z
 	}
 
@@ -637,10 +634,12 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 		ctx.atan2Specials(z, x, y)
 		z.form |= sb
 	default:
+		// The quotient may overwrite either operand.
+		xneg, yneg := x.Signbit(), y.Signbit()
 		ctx.Atan(z, ctx.Quo(z, y, x))
-		if x.Sign() < 0 {
+		if xneg {
 			pi := ctx.pi(getDec(ctx))
-			if z.Sign() <= 0 {
+			if !yneg {
 				ctx.Add(z, z, pi)
 			} else {
 				ctx.Sub(z, z, pi)
@@ -1424,7 +1423,7 @@ func (c Context) logSmall(z, x *Big) int64 {
 			z.SetNaN(false)
 			return 0
 		}
-		cmp := cmpInt(v, 1)
+		cmp := v.Cmp(one.get())
 		if cmp < 0 {
 			tmp.exp++
 		}
