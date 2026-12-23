@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 from decimal import *
+import os
 import gzip
 import random
 import sys
@@ -133,6 +134,54 @@ def shrinkctx():
     getcontext().prec = random.randint(1, 500)
 
 
+def directed_reference(method):
+    """Round exp, ln or log10 to the active mode using an enclosure."""
+    target = getcontext()
+    # Python always uses half-even for these methods. Exact and special
+    # results need no adjustment, and their native flags must be preserved.
+    with localcontext() as work:
+        work.clear_flags()
+        work.prec += 16
+        for _ in range(8):
+            value = method()
+            if not work.flags[Inexact]:
+                break
+            # Only exp can overflow or round to zero here. A positive
+            # result beyond the wider range is also outside the target
+            # range. Trigger the corresponding directed rounding below.
+            if work.flags[Overflow] or value.is_zero():
+                break
+            # A correctly rounded result is bracketed by its two neighbors.
+            # Accept only if rounding both endpoints agrees, including flags.
+            lo, hi = value.next_minus(), value.next_plus()
+            left, right = target.copy(), target.copy()
+            left.clear_flags()
+            right.clear_flags()
+            a, b = left.plus(lo), right.plus(hi)
+            if a.as_tuple() == b.as_tuple() and left.flags == right.flags:
+                for flag, raised in left.flags.items():
+                    if raised:
+                        target.flags[flag] = True
+                return a
+            work.prec *= 2
+            work.clear_flags()
+        else:
+            raise ArithmeticError("could not resolve rounding at target precision")
+
+    if not work.flags[Inexact]:
+        return method()
+    if work.flags[Overflow]:
+        return target.multiply(Decimal((0, (1,), target.Emax)), Decimal(10))
+    return target.divide(Decimal((0, (1,), target.Etiny())), Decimal(10))
+
+
+def transcendental(method):
+    if os.environ.get("DECIMAL_DIRECTED_REFERENCE") == "1" and getcontext().rounding in (
+            ROUND_DOWN, ROUND_UP, ROUND_CEILING, ROUND_FLOOR):
+        return directed_reference(method)
+    return method()
+
+
 def perform_op(op):
     r = None
     x = None
@@ -223,11 +272,11 @@ def perform_op(op):
     elif op == "exp":
         shrinkctx()
         x = rand_dec(nbits=100)
-        r = x.exp()
+        r = transcendental(x.exp)
     elif op == "log":
         shrinkctx()
         x = maybe_strip_sign(rand_dec(nbits=128))
-        r = x.ln()
+        r = transcendental(x.ln)
     elif op == "L":
         shrinkctx()
         x = maybe_strip_sign(rand_dec(nbits=128))
@@ -235,7 +284,7 @@ def perform_op(op):
     elif op == "log10":
         shrinkctx()
         x = maybe_strip_sign(rand_dec(nbits=128))
-        r = x.log10()
+        r = transcendental(x.log10)
     elif op == "?":
         x = rand_dec()
         r = x.number_class()

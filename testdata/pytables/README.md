@@ -46,3 +46,28 @@ within the arithmetic specification's error bound.
 Each table reports its checked, failed, tolerated and skipped counts and
 prints up to five mismatches. Legacy NaN inputs to Cmp and Sign are counted
 as skips because their results are undefined. New tables avoid those inputs.
+
+## Checking directed rounding
+
+Python's native exp, ln and log10 use nearest-even. To test the library's
+results against directed rounding as a separate experiment, regenerate
+those three tables with the same inputs and modes.
+
+```sh
+for op in exp log log10; do
+    DECIMAL_DIRECTED_REFERENCE=1 bash testdata/pytables/generate.bash 2500 "$op"
+done
+go test -count=1 -v -run '^TestPytables$/(exponential-function|natural-logarithm|common-logarithm)$' .
+```
+
+The generator uses the neighbors of a higher-precision, nearest-even
+result as bounds. Both endpoints must round to the same representation
+and flags in the target context. Ambiguous bounds trigger more precision,
+then a generation error if still unresolved. For positive exp results
+beyond the wider exponent range, the target context rounds an explicit
+overflow or underflow instead. Exact results, special inputs and the
+three nearest modes retain Python's native behavior.
+
+This overwrites the three generated tables. Run the default generator
+again to restore native comparisons. A directed rounding mismatch alone
+does not establish a GDA conformance failure.
