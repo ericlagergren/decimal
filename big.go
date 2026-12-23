@@ -998,6 +998,15 @@ func (x *Big) Int64() (int64, bool) {
 		return 0, false
 	}
 
+	// Check the truncated digit count before scaling, even for a large
+	// coefficient. Dividing by more digits than we have yields zero.
+	if x.isZero() || x.exp <= -x.Precision() {
+		return 0, true
+	}
+	if x.exp > 19-x.Precision() {
+		return 0, false
+	}
+
 	// x might be too large to fit into an int64 *now*, but
 	// rescaling x might shrink it enough. See issue #20.
 	if !x.isCompact() {
@@ -1032,6 +1041,15 @@ func (x *Big) Uint64() (uint64, bool) {
 	}
 
 	if !x.IsFinite() || x.Signbit() {
+		return 0, false
+	}
+
+	// Check the truncated digit count before scaling, even for a large
+	// coefficient. Dividing by more digits than we have yields zero.
+	if x.isZero() || x.exp <= -x.Precision() {
+		return 0, true
+	}
+	if x.exp > 20-x.Precision() {
 		return 0, false
 	}
 
@@ -1134,7 +1152,8 @@ func (x *Big) IsInt() bool {
 // This may be used to convert a decimal representing a monetary
 // value to its most basic unit (e.g., $123.45 to 12345 cents).
 func (x *Big) Mantissa() (uint64, bool) {
-	return x.compact, x.IsFinite() && x.compact != c.Inflated
+	// MaxUint64 fits but also serves as the inflated representation marker.
+	return x.compact, x.IsFinite() && (x.isCompact() || x.unscaled.IsUint64())
 }
 
 // MarshalText implements encoding.TextMarshaler.
