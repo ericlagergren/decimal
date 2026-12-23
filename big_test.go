@@ -1028,28 +1028,52 @@ func TestBig_Scan(t *testing.T) {
 }
 
 func TestBig_SetFloat64(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping testing all 32-bit floats in short mode")
-	}
-
-	const eps = 1e-15
 	z := WithPrecision(17)
-	for x := uint32(0); x != math.MaxUint32; x++ {
-		f := float64(math.Float32frombits(x))
-		zf, _ := z.SetFloat64(f).Float64()
-		if math.Float64bits(zf) != math.Float64bits(f) {
-			if isSpecial(f) || isSpecial(zf) || math.Abs(zf-f) > eps {
-				t.Fatalf(`#%d:
-wanted: %g
-got   : %g
-`, x, f, zf)
+	var got, want big.Rat
+	check := func(f float64) {
+		z.SetFloat64(f)
+		if z.Signbit() != math.Signbit(f) {
+			t.Fatalf("SetFloat64(%g) changed sign", f)
+		}
+		switch {
+		case math.IsNaN(f):
+			// SetFloat64 canonicalizes the NaN payload.
+			if !z.IsNaN(+1) {
+				t.Fatalf("SetFloat64(NaN) = %s", z)
+			}
+		case math.IsInf(f, 0):
+			if !z.IsInf(0) {
+				t.Fatalf("SetFloat64(%g) = %s", f, z)
+			}
+		default:
+			if !z.IsFinite() || z.Rat(&got).Cmp(want.SetFloat64(f)) != 0 {
+				t.Fatalf("SetFloat64(%g) = %s, want %s", f, z, &want)
 			}
 		}
 	}
-}
 
-func isSpecial(f float64) bool {
-	return math.IsInf(f, 0) || math.IsNaN(f)
+	// Exercise both signs and each binary32 exponent, including the
+	// subnormal/normal boundary and the last mantissa before each carry.
+	for exponent := uint32(0); exponent < 256; exponent++ {
+		for _, mantissa := range []uint32{0, 1, 1 << 22, 1<<23 - 1} {
+			f := float64(math.Float32frombits(exponent<<23 | mantissa))
+			check(f)
+			check(-f)
+		}
+	}
+	for _, f := range []float64{
+		math.SmallestNonzeroFloat64, math.MaxFloat64, math.Pi,
+		math.Nextafter(1, 0), math.Nextafter(1, 2),
+	} {
+		check(f)
+		check(-f)
+	}
+
+	if !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1" {
+		for x := uint64(0); x <= math.MaxUint32; x++ {
+			check(float64(math.Float32frombits(uint32(x))))
+		}
+	}
 }
 
 func TestSin(t *testing.T) {
