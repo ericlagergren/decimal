@@ -1974,49 +1974,32 @@ func (c Context) piChudnovskyBrothers(z *Big) *Big {
 
 // Pow sets z to x**y and returns z.
 func (c Context) Pow(z, x, y *Big) *Big {
-	if z.CheckNaNs(x, y) {
+	if z.invalidContext(c) || z.checkNaNs(x, y, 0) {
 		return z
 	}
 
-	if s := x.Sign(); s <= 0 {
-		if s == 0 {
-			if y.Sign() == 0 {
-				// 0 ** 0 is undefined
-				z.Context.Conditions |= InvalidOperation
-				return z.SetNaN(false)
-			}
-			if y.Signbit() {
-				// 0 ** -y = +Inf
-				return z.SetInf(true)
-			}
-			// 0 ** y = 0
-			return z.SetUint64(0)
-		}
-		if s < 0 && (!y.IsInt() || y.IsInf(0)) {
-			// -x ** y.vvv is undefined
-			// -x ** ±Inf is undefined
+	if y.Sign() == 0 {
+		if x.Sign() == 0 {
+			// 0 ** 0 is undefined.
 			z.Context.Conditions |= InvalidOperation
 			return z.SetNaN(false)
 		}
-	}
-
-	if x.IsInf(0) {
-		switch y.Sign() {
-		case +1:
-			// ±Inf ** y = +Inf
-			return z.SetInf(false)
-		case -1:
-			// ±Inf ** -y = 0
-			return z.SetUint64(0)
-		case 0:
-			// ±Inf ** 0 = 1
-			return z.SetUint64(1)
-		}
-	}
-
-	if y.Sign() == 0 {
-		// x ** 0 = 1
 		return z.SetUint64(1)
+	}
+	integral := y.IsInt()
+	if x.Sign() < 0 && !integral {
+		z.Context.Conditions |= InvalidOperation
+		return z.SetNaN(false)
+	}
+	if x.Sign() == 0 || x.IsInf(0) {
+		// Only odd integer powers preserve a negative sign. A positive
+		// decimal exponent makes y even without expanding its coefficient.
+		neg := x.Signbit() && integral && y.exp <= 0 && y.Int(nil).Bit(0) != 0
+		// A negative power interchanges zero and infinity.
+		if x.IsInf(0) != y.Signbit() {
+			return z.SetInf(neg)
+		}
+		return z.SetUint64(0).SetSignbit(neg)
 	}
 
 	if y.Cmp(ptFive.get()) == 0 {
@@ -2024,7 +2007,7 @@ func (c Context) Pow(z, x, y *Big) *Big {
 		return c.Sqrt(z, x)
 	}
 
-	if y.IsInt() {
+	if integral {
 		c.powInt(z, x, y)
 	} else {
 		c.powDec(z, x, y)
@@ -2049,32 +2032,31 @@ func (c Context) powInt(z, x, y *Big) *Big {
 	} else {
 		x0.Copy(x)
 	}
-	z.SetUint64(1)
-	sign := x.Signbit()
-
+	// Read the exponent before initializing z, which may alias y.
 	y0 := y.Int(nil)
-	sign = sign && y0.Bit(0) == 1
 	y0.Abs(y0)
+	z.SetUint64(1)
 	for y0.Sign() != 0 {
 		if y0.Bit(0) != 0 {
 			ctx.Mul(z, z, x0)
-			if !z.IsFinite() || z.Sign() == 0 ||
-				z.Context.Conditions&Clamped != 0 {
-				z.Context.Conditions |= Underflow | Subnormal
-				sign = false
+			if !z.IsFinite() || z.isZero() {
+				z.Context.Conditions |= x0.Context.Conditions
 				break
 			}
 		}
 		y0.Rsh(y0, 1)
+		if y0.Sign() == 0 {
+			break
+		}
 		ctx.Mul(x0, x0, x0)
 		if x0.IsNaN(0) {
-			putDec(x0)
 			z.Context.Conditions |= x0.Context.Conditions
+			putDec(x0)
 			return z.SetNaN(false)
 		}
 	}
 	putDec(x0)
-	return z.SetSignbit(sign)
+	return z
 }
 
 // powUint64 sets z = x**y.
@@ -2082,28 +2064,26 @@ func (c Context) powUint64(z, x *Big, y uint64) *Big {
 	x0 := getDec(c).Copy(x)
 
 	z.SetUint64(1)
-	sign := x.Signbit() && y&1 == 1
 	for y != 0 {
 		if y&1 != 0 {
 			c.Mul(z, z, x0)
-			if !z.IsFinite() || z.Sign() == 0 ||
-				z.Context.Conditions&Clamped != 0 {
-				z.Context.Conditions |= Underflow | Subnormal
-				sign = false
+			if !z.IsFinite() || z.isZero() {
+				z.Context.Conditions |= x0.Context.Conditions
 				break
 			}
 		}
 		y >>= 1
+		if y == 0 {
+			break
+		}
 		c.Mul(x0, x0, x0)
 		if x0.IsNaN(0) {
-			putDec(x0)
 			z.Context.Conditions |= x0.Context.Conditions
+			putDec(x0)
 			return z.SetNaN(false)
 		}
 	}
 	putDec(x0)
-
-	z.SetSignbit(sign)
 	return z
 }
 
