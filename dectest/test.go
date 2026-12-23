@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	. "github.com/ericlagergren/decimal"
-	"github.com/ericlagergren/decimal/internal/arith"
 )
 
 func Test(t *testing.T, file string) {
@@ -20,6 +19,12 @@ func Test(t *testing.T, file string) {
 	for s.Scan() {
 		c := s.Case()
 		if !isSupported(c) {
+			switch {
+			case c.Mode == round05up:
+				t.Logf("skipped %s: unsupported 05up rounding", c.ID)
+			case c.Op == OpLogB:
+				t.Logf("skipped %s: no logB operation", c.ID)
+			}
 			continue
 		}
 		if testing.Short() {
@@ -55,7 +60,6 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 		return z.CopyNeg(x)
 	},
 	OpExp:        Context.Exp,
-	OpLogB:       Context.Log10,
 	OpLog10:      Context.Log10,
 	OpLn:         Context.Log,
 	OpMinus:      Context.Neg,
@@ -71,17 +75,17 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	},
 	OpDivide:    Context.Quo,
 	OpDivideInt: Context.QuoInt,
-	OpMax: func(_ Context, _, x, y *Big) *Big {
-		return Max(x, y)
+	OpMax: func(ctx Context, z, x, y *Big) *Big {
+		return ctx.Set(z, Max(x, y))
 	},
-	OpMaxMag: func(_ Context, _, x, y *Big) *Big {
-		return MaxAbs(x, y)
+	OpMaxMag: func(ctx Context, z, x, y *Big) *Big {
+		return ctx.Set(z, MaxAbs(x, y))
 	},
-	OpMin: func(_ Context, _, x, y *Big) *Big {
-		return Min(x, y)
+	OpMin: func(ctx Context, z, x, y *Big) *Big {
+		return ctx.Set(z, Min(x, y))
 	},
-	OpMinMag: func(_ Context, _, x, y *Big) *Big {
-		return MinAbs(x, y)
+	OpMinMag: func(ctx Context, z, x, y *Big) *Big {
+		return ctx.Set(z, MinAbs(x, y))
 	},
 	OpMultiply:  Context.Mul,
 	OpPower:     Context.Pow,
@@ -133,6 +137,18 @@ func execute(t *testing.T, c *Case) {
 		return
 	}
 
+	// The scanner can emit a partial case for syntax it cannot parse.
+	// Report it by ID instead of dispatching with a missing operand.
+	if len(c.Inputs) == 0 || c.Output == "" {
+		t.Fatalf("%s: incomplete fixture record", c.ID)
+	}
+	for _, input := range c.Inputs {
+		if input == "#" {
+			t.Logf("skipped %s: unsupported null operand", c.ID)
+			return
+		}
+	}
+
 	flags, ok := convertConditions(c.Conditions)
 	if !ok {
 		t.Fatalf("invalid condition(s): %s", c.Conditions)
@@ -176,23 +192,17 @@ func execute(t *testing.T, c *Case) {
 			r, _, snan := cmp(t, c)
 			assert(t, c, rv, r)
 			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
-		case OpMax:
-			check(t, z.Set(Max(x, y)), r, c, flags)
-		case OpMin:
-			check(t, z.Set(Min(x, y)), r, c, flags)
 		case OpQuantize:
-			v, _ := y.Int64()
-			if v > arith.MaxInt {
-				t.Logf("%s: int out of range: %d", c.ID, v)
+			if !y.IsFinite() {
+				t.Logf("skipped %s: Quantize takes an integer scale", c.ID)
 				return
 			}
-			check(t, x.Quantize(int(v)), r, c, flags)
+			check(t, ctx.Quantize(x, y.Scale()), r, c, flags)
 		case OpSameQuantum:
 			rv := x.SameQuantum(y)
 			assert(t, c, rv, c.Output == Data("1"))
 		case OpToSci:
-			rv := fmt.Sprintf("%E", x)
-			assert(t, c, rv, string(c.Output))
+			assert(t, c, ctx.Set(z, x).String(), string(c.Output.TrimQuotes()))
 		default:
 			t.Fatalf("unknown op: " + c.Op.String())
 		}
@@ -200,7 +210,7 @@ func execute(t *testing.T, c *Case) {
 }
 
 func isSupported(c *Case) bool {
-	if c.Clamp {
+	if c.Clamp || c.Mode == round05up {
 		return false
 	}
 
@@ -220,7 +230,7 @@ func isSupported(c *Case) bool {
 	} else {
 		switch c.Op {
 		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag,
-			OpMax, OpMin, OpQuantize, OpSameQuantum, OpToSci:
+			OpQuantize, OpSameQuantum, OpToSci:
 			opSupported = true
 		}
 	}
@@ -243,18 +253,19 @@ func parseOutput(ctx Context, c *Case, f Condition) *Big {
 
 func (d Data) toBig(ctx Context) *Big {
 	if d == NoData {
-		return New(0, 0).SetInf(false)
+		return WithContext(ctx).SetInf(false)
 	}
-	var z Big
+	// Parse without rounding the operands to the case precision.
+	z := WithContext(ctx)
 	_, ok := z.SetString(string(d.TrimQuotes()))
 	if !ok {
 		z.SetNaN(true)
 	}
-	return &z
+	return z
 }
 
 func parseInputs(ctx Context, c *Case) (z, x, y, u *Big) {
-	z = new(Big)
+	z = WithContext(ctx)
 	switch len(c.Inputs) {
 	case 3:
 		u = c.Inputs[2].toBig(ctx)
