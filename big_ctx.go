@@ -2482,7 +2482,10 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		}
 		if ok {
 			exact = z.quo(m, sx, x.form, sy, y.form)
-		} else {
+		} else if shift > 0 && prec <= arith.MaxLength {
+			exact, ok = z.quoScaled128(m, x.compact, y.compact, sign, shift)
+		}
+		if !ok {
 			xb = new(big.Int).SetUint64(x.compact)
 			yb = new(big.Int).SetUint64(y.compact)
 		}
@@ -2522,6 +2525,24 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		}
 	}
 	return c.fix(z)
+}
+
+// quoScaled128 divides x*10^shift by y when the scaled dividend
+// exceeds a word. A false ok leaves z unchanged for the big.Int path.
+func (z *Big) quoScaled128(m RoundingMode, x, y uint64, sign form, shift int) (exact, ok bool) {
+	// A small dividend may need more than 19 zeros to reach the
+	// requested precision. Apply the excess first if it fits in a word.
+	const maxShift = arith.PowTabLen - 1
+	if shift > maxShift {
+		x, ok = arith.MulPow10(x, uint64(shift-maxShift))
+		if !ok {
+			return false, false
+		}
+		shift = maxShift
+	}
+	p, _ := arith.Pow10(uint64(shift))
+	hi, lo := bits.Mul64(x, p)
+	return z.quo128(m, hi, lo, y, sign)
 }
 
 func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool {
