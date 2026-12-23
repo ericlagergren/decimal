@@ -141,9 +141,6 @@ func skipReason(c *Case) string {
 	if _, ok := skip[c.ID]; ok {
 		return "excluded ID"
 	}
-	if c.Mode == round05up {
-		return "05up"
-	}
 	if c.Conditions&lostDigits != 0 {
 		return "lost digits"
 	}

@@ -41,8 +41,7 @@ func (c Context) fix(z *Big) *Big {
 		z.Context.Conditions |= Overflow | Inexact | Rounded
 		neg := z.Signbit()
 		m := c.RoundingMode
-		if c.precision() != UnlimitedPrecision && (m == ToZero ||
-			(m == ToPositiveInf && neg) || (m == ToNegativeInf && !neg)) {
+		if c.precision() != UnlimitedPrecision && !m.overflowToInf(!neg) {
 			// Round toward a finite value with the original sign.
 			maxfor(&z.unscaled, c.precision(), +1)
 			z.exp = c.etop()

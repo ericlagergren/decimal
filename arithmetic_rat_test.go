@@ -33,6 +33,9 @@ func roundRat(x *big.Rat, p int, mode RoundingMode) *big.Rat {
 		half := rem.Lsh(rem, 1).Cmp(units.Denom())
 		var up bool
 		switch mode {
+		case Round05Up:
+			digit := new(big.Int).Mod(q, big.NewInt(10)).Uint64()
+			up = digit == 0 || digit == 5
 		case ToZero:
 			up = false
 		case AwayFromZero:
@@ -106,7 +109,7 @@ func (op ratOperation) checkPair(t *testing.T, a, b string) {
 	exact := op.rational(new(big.Rat), rx, ry)
 	modes := []RoundingMode{
 		ToNearestEven, ToNearestAway, ToNearestTowardZero,
-		ToNegativeInf, ToPositiveInf, ToZero, AwayFromZero,
+		ToNegativeInf, ToPositiveInf, ToZero, AwayFromZero, Round05Up,
 	}
 	for _, p := range []int{1, 2, 3, 7, 16, 19, 20, 34} {
 		for _, m := range modes {

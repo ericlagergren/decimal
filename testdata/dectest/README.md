@@ -6,9 +6,9 @@ From the repository root, run the bundled tests without network access.
 go test -count=1 ./dectest
 ```
 
-TestGDASmoke runs all 48 local cases from dectest/testdata/smoke.gda
+TestGDASmoke runs all 52 local cases from dectest/testdata/smoke.gda
 through the regular scanner and runner. Missing, skipped and failed cases
-fail this test. The cases cover all seven supported rounding modes, signed
+fail this test. The cases cover all eight supported rounding modes, signed
 zero, scale, NaN payloads, flags, fused arithmetic and large coefficients.
 
 To compare against the external General Decimal Arithmetic 2.62 corpus,

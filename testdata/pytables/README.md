@@ -9,7 +9,7 @@ DECIMAL_REQUIRE_FIXTURES=1 go test -count=1 -v -run '^TestPytables$' .
 ```
 
 The generator writes 2,500 gzip-compressed cases per supported operation.
-The 25 tables cover all seven rounding modes in a fixed rotation. Shift and
+The 25 tables cover seven rounding modes in a fixed rotation. Shift and
 base-b logarithm lack corresponding Big methods and are omitted. Generated
 tables are ignored by Git. Regenerate old tables to remove stale conditions
 from operand preparation, including square-root row 1922.

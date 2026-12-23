@@ -37,6 +37,10 @@ func roundString(b []byte, mode RoundingMode, pos bool, prec int) []byte {
 
 	// Blindly increment b[i] and handle possible carries later.
 	switch mode {
+	case Round05Up:
+		if b[i] == '0' || b[i] == '5' {
+			b[i]++
+		}
 	case AwayFromZero:
 		b[i]++
 	case ToZero:
@@ -211,6 +215,11 @@ func (f *formatter) format(x *Big, format format, e byte) {
 		orig := len(b)
 		b = roundString(b, x.Context.RoundingMode, !neg, f.prec)
 		exp = int(x.exp) + orig - len(b)
+	} else if format == plain && x.Context.RoundingMode == Round05Up && !x.isZero() {
+		// The last retained digit is an implicit zero.
+		f.prec = -f.prec
+		f.formatPlain([]byte{'1'}, -f.prec)
+		return
 	} else if f.prec < 0 {
 		f.prec = -f.prec
 		exp = -f.prec
