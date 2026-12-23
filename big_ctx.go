@@ -3263,8 +3263,13 @@ func (c Context) SetString(z *Big, s string) (*Big, bool) {
 			s = s[1:]
 		}
 		explicitQuiet := len(s) > 0 && (s[0] == 'q' || s[0] == 'Q')
-		limit, fits := arith.Pow10(uint64(c.payloadDigits()))
-		if explicitQuiet || (fits && uint64(z.Payload()) >= limit) {
+		digits := 0
+		if z.isInflated() {
+			digits = arith.BigLength(&z.unscaled)
+		} else if z.compact != 0 {
+			digits = arith.Length(z.compact)
+		}
+		if explicitQuiet || digits > c.payloadDigits() {
 			z.SetNaN(false)
 			z.Context.Conditions |= ConversionSyntax
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"math"
+	"strconv"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
@@ -156,7 +157,10 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 		}
 	}
 
-	// Parse payload
+	// Keep compact diagnostics allocation-free. On overflow collect the
+	// remaining digits for a single conversion, just as for a coefficient.
+	var payload uint64
+	var wide []byte
 	for {
 		ch, err := r.ReadByte()
 		if err != nil {
@@ -168,21 +172,24 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 		if ch < '0' || ch > '9' {
 			return 0, ConversionSyntax
 		}
-		d := ch - '0'
-		if d >= 10 {
-			return 0, ConversionSyntax
+		d := uint64(ch - '0')
+		if wide == nil && payload <= (math.MaxUint64-d)/10 {
+			payload = payload*10 + d
+			continue
 		}
-		const cutoff = math.MaxUint64/10 + 1
-		if z.compact >= cutoff {
-			return 0, ConversionSyntax
+		if wide == nil {
+			wide = strconv.AppendUint(nil, payload, 10)
 		}
-		z.compact *= 10
-
-		if z.compact+uint64(d) < z.compact {
-			return 0, ConversionSyntax
-		}
-		z.compact += uint64(d)
+		wide = append(wide, ch)
 	}
+	if wide != nil {
+		z.unscaled.SetString(string(wide), 10)
+		payload = c.Inflated
+	} else if payload == c.Inflated {
+		// MaxUint64 is itself a valid diagnostic.
+		z.unscaled.SetUint64(payload)
+	}
+	z.compact = payload
 
 	if signal {
 		return snan, nil

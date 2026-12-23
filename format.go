@@ -169,8 +169,8 @@ func (f *formatter) format(x *Big, format format, e byte) {
 		switch o {
 		case GDA, GDAWithDiagnostics:
 			f.WriteString(x.form.String())
-			if x.IsNaN(0) && x.compact != 0 {
-				f.WriteString(strconv.FormatUint(x.compact, 10))
+			if x.IsNaN(0) {
+				f.WriteString(x.PayloadDigits())
 			}
 		case Go:
 			if x.IsNaN(0) {

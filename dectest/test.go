@@ -263,7 +263,7 @@ func equal(x, y *Big) bool {
 	case y.IsInf(0):
 		return x.IsInf(0)
 	case y.IsNaN(0):
-		return x.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.Payload() == y.Payload()
+		return x.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.PayloadDigits() == y.PayloadDigits()
 	default:
 		return x.IsFinite() && x.Scale() == y.Scale() && x.Precision() == y.Precision() && x.Cmp(y) == 0
 	}
