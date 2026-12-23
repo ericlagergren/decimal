@@ -4,7 +4,7 @@ from decimal import *
 import gzip
 import random
 import sys
-import math
+import io
 
 ops = {
     "*": "multiplication",
@@ -44,12 +44,9 @@ modes = {
     "0": ROUND_DOWN,
     "<": ROUND_FLOOR,
     ">": ROUND_CEILING,
-    # ROUND_HALF_DOWN,
+    "=v": ROUND_HALF_DOWN,
     "^": ROUND_UP,
-    # ROUND_05UP,
 }
-
-modes_inv = dict((v, k) for k, v in modes.items())
 
 
 def rand_bool():
@@ -58,38 +55,20 @@ def rand_bool():
 
 def maybe_strip_sign(x):
     if x.is_signed() and random.randint(0, 20) != 10:
-        return -x
+        # Unary minus rounds to the active precision and sets flags before
+        # the operation under test. copy_abs is exact and quiet.
+        return x.copy_abs()
     return x
 
 
 def make_dec(nbits=5000):
     r = random.randint(0, 50)
-    if r == 0:
-        f = math.nan
-    elif r == 1:
-        f = math.inf
-    else:
-        f = random.getrandbits(random.randint(1, nbits))
-
-    if rand_bool():
-        if r > 1:
-            f = -f
-        else:
-            f = math.copysign(f, -1)
-
-    fs = "{}".format(f)
-    if rand_bool():
-        l = list(fs)
-        if len(l) == 1:
-            l.insert(0, '.')
-        else:
-            l[random.randint(0, len(l) - 1)] = '.'
-        fs = "".join(l)
-
-    return Decimal(fs)
-
-
-DEC_TEN = Decimal(10)
+    sign = int(rand_bool())
+    if r < 2:
+        return Decimal((sign, (), "n" if r == 0 else "F"))
+    digits = Decimal(random.getrandbits(random.randint(1, nbits))).as_tuple().digits
+    exponent = -random.randint(0, len(digits)) if rand_bool() else 0
+    return Decimal((sign, digits, exponent))
 
 
 def rand_dec(quant=None, nbits=None):
@@ -101,11 +80,7 @@ def rand_dec(quant=None, nbits=None):
         ctx.clear_traps()
 
         if quant:
-            x = random.randint(0, 750)
-            if rand_bool():
-                d = DEC_TEN ** x
-            else:
-                d = DEC_TEN ** -x
+            d = Decimal((0, (1,), random.randint(-750, 750)))
         else:
             d = make_dec(nbits)
             for _ in range(random.randint(0, 3)):
@@ -192,6 +167,8 @@ def perform_op(op):
     elif op == "qC":
         x = rand_dec()
         y = rand_dec()
+        while x.is_nan() or y.is_nan():  # Big.Cmp is undefined for NaNs.
+            x, y = rand_dec(), rand_dec()
         r = x.compare(y)
     elif op == "quant":
         x = rand_dec()
@@ -202,13 +179,7 @@ def perform_op(op):
         shrinkctx()
         x = rand_dec(nbits=64)
         y = rand_dec(nbits=64)
-        #u = rand_dec(nbits=64)
-        # The error of Python's decimal power method is < 1 ULP + t, where
-        # t <= 0.1 ULP, but usually < 0.01 ULP.
-        getcontext().prec += 1
-        r = getcontext().power(x, y, u)
-        getcontext().prec -= 1
-        r = +r
+        r = getcontext().power(x, y)
     elif op == "shift":
         x = rand_dec()
         y = Decimal(random.randint(-getcontext().prec, getcontext().prec))
@@ -226,15 +197,17 @@ def perform_op(op):
         while True:
             try:
                 x, y = x.as_integer_ratio()
-                if y == 1:
-                    r = +Decimal(x)
-                else:
-                    r = Decimal(x) / Decimal(y)
+                # Keep large integers as Decimals to avoid Python's integer
+                # string conversion limit when writing the fixture.
+                x, y = Decimal(x), Decimal(y)
+                r = +x if y == 1 else x / y
                 break
-            except Exception:  # ValueError if nan, etc.
+            except (ValueError, OverflowError):  # NaN or infinity
                 x = rand_dec()
     elif op == "sign":
         x = rand_dec()
+        while x.is_nan():  # Big.Sign is undefined for NaNs.
+            x = rand_dec()
         if x < 0:
             r = -1
         elif x > 0:
@@ -307,50 +280,37 @@ traps = {
 }
 
 
-def rand_traps():
-    t = {}
-    s = ""
-    for key, val in traps.items():
-        b = key != FloatOperation and rand_bool()
-        if b:
-            s += val
-        t[key] = int(b)
-    return (t, s)
-
-
-# set N higher for local testing.
-N = int(sys.argv[1])
-
-
-def make_tables(items):
-    random.seed(0xdeadbeef)
+def make_tables(items, count):
     for op, name in items:
-        print("generating {}".format(name))
-        with gzip.open("{}-tables.gz".format(name), "wt") as f:
-            for i in range(1, N):
-                mode = random.choice(list(modes.keys()))
-                # t, ts = rand_traps()
+        # Generating one table must reproduce the same rows as a full run.
+        random.seed("decimal:0xdeadbeef:" + op)
+        print("generating {} ({} cases)".format(name, count))
+        path = "{}-tables.gz".format(name)
+        with localcontext() as ctx, gzip.GzipFile(path, "wb", mtime=0) as gz:
+            ctx.Emax = MAX_EMAX
+            ctx.Emin = MIN_EMIN
+            ctx.clear_traps()
+            with io.TextIOWrapper(gz, encoding="ascii", newline="\n") as f:
+                for i in range(count):
+                    mode = tuple(modes)[i % len(modes)]
+                    ctx.rounding = modes[mode]
+                    ctx.prec = random.randint(1, random.randint(1, 1000))
+                    ctx.clear_flags()
 
-                ctx = getcontext()
-                ctx.Emax = MAX_EMAX
-                ctx.Emin = MIN_EMIN
-                ctx.rounding = ROUND_HALF_EVEN # modes[mode]
-                ctx.prec = random.randint(1, random.randint(1, 1000))
-                ctx.clear_traps()
-                ctx.clear_flags()
-
-                r, x, y, u = perform_op(op)
-
-                conds = ""
-                for key, value in ctx.flags.items():
-                    if value == 1 and key != FloatOperation:
-                        conds += traps[key]
-                mode_str = modes_inv[ctx.rounding]
-                write_line(f, ctx.prec, op, mode_str, r, x, y, u, conds)
+                    r, x, y, u = perform_op(op)
+                    flags = "".join(code for flag, code in traps.items()
+                                    if ctx.flags[flag])
+                    write_line(f, ctx.prec, op, mode, r, x, y, u, flags)
 
 
-items = ops.items()
-if len(sys.argv) > 2:
-    arg = sys.argv[2]
-    items = [(arg, ops[arg])]
-make_tables(items)
+if __name__ == "__main__":
+    count = int(sys.argv[1])
+    if count < 1:
+        raise SystemExit("case count must be positive")
+    if len(sys.argv) > 2:
+        item = sys.argv[2]
+        items = [(item, ops[item])]
+    else:
+        # There are no corresponding decimal.Big methods for these two.
+        items = [(op, name) for op, name in ops.items() if op not in ("L", "shift")]
+    make_tables(items, count)

@@ -1,60 +1,43 @@
 package arith
 
 import (
-	"fmt"
 	"math/big"
+	"os"
 	"sync"
 	"testing"
-
-	"github.com/ericlagergren/decimal/internal/c"
 )
 
 func TestBigTen(t *testing.T) {
-	if testing.Short() {
-		// This seems to be causing issues on Travis CI and I can't figure out
-		// why, so just test it locally for now.
-		t.Skip("skipping testing BigPow10 in short mode")
-	}
-
-	const N = 15
-	errc := make(chan error)
-	workc := make(chan struct{}, N)
-	for i := 0; i < N; i++ {
-		workc <- struct{}{}
-	}
-
+	// Keep concurrent readers active while the power table grows. Report
+	// failures directly so a blocked sender cannot stall the worker pool.
+	jobs := make(chan uint64)
 	var wg sync.WaitGroup
-	for i := uint64(0); i < BigPowTabLen+10; i++ {
-		<-workc
+	for i := 0; i < 15; i++ {
 		wg.Add(1)
-		go func(i uint64) {
-			comp := BigPow10(i)
-			n := new(big.Int).SetUint64(i)
-			act := n.Exp(c.TenInt, n, nil)
-			if act.Cmp(comp) != 0 {
-				cs, as := comp.String(), act.String()
-				errc <- fmt.Errorf(`%d:
-got   : (%d) %s
-wanted: (%d) %s
-`, i, len(cs), cs, len(as), as)
+		go func() {
+			defer wg.Done()
+			for n := range jobs {
+				got := BigPow10(n)
+				want := new(big.Int).Exp(big.NewInt(10), new(big.Int).SetUint64(n), nil)
+				if got.Cmp(want) != 0 {
+					t.Errorf("BigPow10(%d) differs from big.Int.Exp", n)
+				}
 			}
-			wg.Done()
-			workc <- struct{}{}
-		}(i)
+		}()
 	}
 
-	donec := make(chan struct{})
-	go func() {
-		wg.Wait()
-		donec <- struct{}{}
-	}()
-
-	for {
-		select {
-		case err := <-errc:
-			t.Fatal(err.Error())
-		case <-donec:
-			return
-		}
+	// The last cached exponent would populate the entire table. Cover
+	// several doubling boundaries and the first uncached powers by default.
+	limit := uint64(8192)
+	if !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1" {
+		limit = BigPowTabLen
 	}
+	for n := uint64(0); n < limit; n++ {
+		jobs <- n
+	}
+	for n := uint64(BigPowTabLen); n < BigPowTabLen+10; n++ {
+		jobs <- n
+	}
+	close(jobs)
+	wg.Wait()
 }
