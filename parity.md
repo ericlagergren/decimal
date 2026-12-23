@@ -29,8 +29,8 @@ different packages.
 - [x] reduce
 - [x] remainder
 - [ ] remainder-near
-- [x] round-to-integral-exact
-- [ ] round-to-integral-value
+- [x] round-to-integral-exact # RoundToInt
+- [x] round-to-integral-value # RoundToIntegralValue
 - [x] square-root
 - [x] subtract
 

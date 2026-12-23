@@ -3012,6 +3012,16 @@ func (c Context) RoundToInt(z *Big) *Big {
 	return c.Quantize(z, 0)
 }
 
+// RoundToIntegralValue rounds z to an integral value using c's rounding mode.
+// It behaves like RoundToInt without raising Inexact or Rounded. Conditions
+// already set on z are preserved.
+func (c Context) RoundToIntegralValue(z *Big) *Big {
+	old := z.Context.Conditions
+	c.RoundToInt(z)
+	z.Context.Conditions = old | (z.Context.Conditions &^ (Inexact | Rounded))
+	return z
+}
+
 func (c Context) shiftl(z *Big, n uint64) {
 	if z.isZero() {
 		return
