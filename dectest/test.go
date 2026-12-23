@@ -87,6 +87,7 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 		return z.CopyNeg(x)
 	},
 	OpExp:        Context.Exp,
+	OpInvert:     Context.Invert,
 	OpLog10:      Context.Log10,
 	OpLn:         Context.Log,
 	OpMinus:      Context.Neg,
@@ -98,6 +99,7 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 
 var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpAdd: Context.Add,
+	OpAnd: Context.And,
 	OpCopySign: func(_ Context, z, x, y *Big) *Big {
 		return z.CopySign(x, y)
 	},
@@ -110,9 +112,11 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpMin:        Context.Min,
 	OpMinMag:     Context.MinAbs,
 	OpMultiply:   Context.Mul,
+	OpOr:         Context.Or,
 	OpPower:      Context.Pow,
 	OpRemainder:  Context.Rem,
 	OpSubtract:   Context.Sub,
+	OpXor:        Context.Xor,
 }
 
 var ternary = map[Op]func(ctx Context, z, x, y, u *Big) *Big{
