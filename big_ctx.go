@@ -11,6 +11,9 @@ import (
 
 // Abs sets z to the absolute value of x and returns z.
 func (c Context) Abs(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 	}
@@ -22,6 +25,9 @@ func (c Context) Abs(z, x *Big) *Big {
 
 // Add sets z to x + y and returns z.
 func (c Context) Add(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -735,6 +741,9 @@ func (c Context) E(z *Big) *Big {
 
 // Exp sets z to e**x and returns z.
 func (c Context) Exp(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 	}
@@ -1075,6 +1084,9 @@ func (c Context) Floor(z, x *Big) *Big {
 
 // FMA sets z to (x * y) + u without any intermediate rounding.
 func (c Context) FMA(z, x, y, u *Big) *Big {
+	if x == nil || y == nil || u == nil {
+		return c.invalidOperand(z)
+	}
 	if z.invalidContext(c) {
 		return z
 	}
@@ -1218,6 +1230,9 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 
 // Log sets z to the natural logarithm of x and returns z.
 func (c Context) Log(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 	}
@@ -1232,6 +1247,9 @@ func (c Context) Log(z, x *Big) *Big {
 
 // Log10 sets z to the common logarithm of x and returns z.
 func (c Context) Log10(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 	}
@@ -1668,6 +1686,9 @@ func (c Context) ln10Taylor(z *Big) *Big {
 
 // Mul sets z to x * y and returns z.
 func (c Context) Mul(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if z.invalidContext(c) {
 		return z
 	}
@@ -1738,6 +1759,9 @@ func (c Context) mul(z, x, y *Big) *Big {
 // and vice versa. If x == 0, z will be set to zero. It is an
 // error if x is a NaN value
 func (c Context) Neg(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 	}
@@ -1764,6 +1788,9 @@ func (c Context) NextPlus(z, x *Big) *Big {
 }
 
 func (c Context) next(z, x *Big, direction RoundingMode) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 	}
@@ -1953,6 +1980,9 @@ func (c Context) piChudnovskyBrothers(z *Big) *Big {
 // unless rounding toward negative infinity. A signaling NaN is quieted
 // and raises InvalidOperation. Use Set to preserve these input forms.
 func (c Context) Plus(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	// Unary plus adds positive zero at the operand's exponent. Avoid
 	// adding a zero limb to finite nonzero coefficients. In particular,
 	// a negative value that rounds to zero must retain its sign.
@@ -1969,6 +1999,9 @@ func (c Context) Plus(z, x *Big) *Big {
 
 // Pow sets z to x**y and returns z.
 func (c Context) Pow(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, x, y) || c.checkMathLimits(z, x, y) {
 		return z
 	}
@@ -2258,6 +2291,9 @@ func (c Context) Quantize(z *Big, n int) *Big {
 
 // Quo sets z to x / y and returns z.
 func (c Context) Quo(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -2567,6 +2603,9 @@ func (z *Big) quoBig(
 // QuoInt sets z to x / y with the remainder truncated. See QuoRem for more
 // details.
 func (c Context) QuoInt(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -2805,6 +2844,9 @@ func (m RoundingMode) quoremBig(
 
 // Reduce reduces a finite z to its most simplest form.
 func (c Context) Reduce(z *Big) *Big {
+	if z == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		z.validate()
 	}
@@ -2886,6 +2928,9 @@ func (c Context) reduceTo(z *Big, limit int) *Big {
 //
 // See QuoRem for more details.
 func (c Context) Rem(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -3062,6 +3107,9 @@ func (c Context) shiftr(z *Big, n uint64) bool {
 // Sqrt sets z to the square root of x and returns z.
 // Square root always rounds to nearest, ties to even.
 func (c Context) Sqrt(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
@@ -3230,6 +3278,9 @@ func (c Context) Sin(z, x *Big) *Big {
 
 // Sub sets z to x - y and returns z.
 func (c Context) Sub(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 		y.validate()

@@ -4,6 +4,9 @@ package decimal
 // A NaN operand yields a quiet NaN. A signaling NaN raises InvalidOperation.
 // Use Big.Cmp for an integer result when both operands are numbers.
 func (c Context) Compare(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, x, y) {
 		return z
 	}
@@ -12,6 +15,9 @@ func (c Context) Compare(z, x, y *Big) *Big {
 
 // CompareSignal is like Compare but raises InvalidOperation for any NaN.
 func (c Context) CompareSignal(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if z.invalidContext(c) {
 		return z
 	}
@@ -47,6 +53,9 @@ func (c Context) MinAbs(z, x, y *Big) *Big {
 }
 
 func (c Context) extreme(z, x, y *Big, abs bool, want int) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if z.invalidContext(c) {
 		return z
 	}
@@ -55,4 +64,21 @@ func (c Context) extreme(z, x, y *Big, abs bool, want int) *Big {
 		return z
 	}
 	return c.finish(z.Copy(v))
+}
+
+// CompareTotal sets z to the decimal representation of x.CmpTotal(y).
+// Even signaling NaNs are ordered quietly. A nil operand signals InvalidOperation.
+func (c Context) CompareTotal(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
+	return z.SetMantScale(int64(x.CmpTotal(y)), 0)
+}
+
+// CompareTotalAbs is like CompareTotal but ignores the operands' signs.
+func (c Context) CompareTotalAbs(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
+	return z.SetMantScale(int64(x.CmpTotalAbs(y)), 0)
 }

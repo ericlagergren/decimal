@@ -5,6 +5,9 @@ package decimal
 // A step to infinity signals overflow. A step below the minimum normal
 // exponent signals underflow.
 func (c Context) NextToward(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, x, y) {
 		return z
 	}

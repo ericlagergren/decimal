@@ -257,3 +257,13 @@ func getDec(ctx Context) *Big {
 func putDec(x *Big) {
 	decPool.Put(x)
 }
+
+// invalidOperand handles a missing required operand before any
+// arithmetic or validation can dereference it. For in-place operations
+// such as Reduce the missing operand is also the destination.
+func (c Context) invalidOperand(z *Big) *Big {
+	if z == nil {
+		z = WithContext(c)
+	}
+	return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
+}

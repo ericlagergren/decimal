@@ -19,6 +19,9 @@ func (c Context) Rescale(z, x, y *Big) *Big { return c.quantum(z, x, y, true) }
 func (z *Big) Rescale(x, y *Big) *Big { return z.Context.Rescale(z, x, y) }
 
 func (c Context) quantum(z, x, y *Big, rescale bool) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, x, y) {
 		return z
 	}

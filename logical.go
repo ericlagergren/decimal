@@ -11,6 +11,9 @@ import (
 // Digits align on the right. Only the low c.Precision digits are kept,
 // without rounding.
 func (c Context) And(z, x, y *Big) *Big {
+	if y == nil {
+		return c.invalidOperand(z)
+	}
 	return c.logical(z, x, y, func(a, b byte) byte { return a & b })
 }
 
@@ -22,6 +25,9 @@ func (z *Big) And(x, y *Big) *Big {
 // Or sets z to the digit-wise logical OR of x and y and returns z.
 // The operand and precision rules are the same as for And.
 func (c Context) Or(z, x, y *Big) *Big {
+	if y == nil {
+		return c.invalidOperand(z)
+	}
 	return c.logical(z, x, y, func(a, b byte) byte { return a | b })
 }
 
@@ -33,6 +39,9 @@ func (z *Big) Or(x, y *Big) *Big {
 // Xor sets z to the digit-wise exclusive OR of x and y and returns z.
 // The operand and precision rules are the same as for And.
 func (c Context) Xor(z, x, y *Big) *Big {
+	if y == nil {
+		return c.invalidOperand(z)
+	}
 	return c.logical(z, x, y, func(a, b byte) byte { return a ^ b })
 }
 
@@ -57,7 +66,7 @@ func (z *Big) Invert(x *Big) *Big {
 // to the left of the working precision. A NaN is an invalid logical
 // operand even when quiet, so its sign and payload are never propagated.
 func logicalDigits(x *Big) string {
-	if x.form != finite || x.exp != 0 {
+	if x == nil || x.form != finite || x.exp != 0 {
 		return ""
 	}
 	var s string

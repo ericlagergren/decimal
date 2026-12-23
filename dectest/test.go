@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -102,6 +101,8 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	},
 	OpDivide:        Context.Quo,
 	OpDivideInt:     Context.QuoInt,
+	OpCompareTotal:  Context.CompareTotal,
+	OpCompareTotMag: Context.CompareTotalAbs,
 	OpCompare:       Context.Compare,
 	OpCompareSig:    Context.CompareSignal,
 	OpMax:           Context.Max,
@@ -131,7 +132,7 @@ func arity(op Op) int {
 	switch op {
 	case OpClass, OpToSci, OpToEng:
 		return 1
-	case OpCompareTotal, OpCompareTotMag, OpSameQuantum:
+	case OpSameQuantum:
 		return 2
 	}
 	switch {
@@ -156,8 +157,8 @@ func skipReason(c *Case) string {
 		return c.Op.String()
 	}
 	for _, d := range c.Inputs {
-		if strings.HasPrefix(string(d), "#") {
-			return "null or encoded operand"
+		if d != "#" && strings.HasPrefix(string(d), "#") {
+			return "encoded operand"
 		}
 	}
 	if strings.HasPrefix(string(c.Output), "#") || c.Output == NoData {
@@ -206,10 +207,6 @@ func evaluate(c *Case) error {
 		switch c.Op {
 		case OpClass:
 			return checkText(c, ctx.Class(x), x.Context.Conditions)
-		case OpCompareTotal:
-			return checkText(c, strconv.Itoa(x.CmpTotal(y)), x.Context.Conditions)
-		case OpCompareTotMag:
-			return checkText(c, strconv.Itoa(x.CmpTotalAbs(y)), x.Context.Conditions)
 		case OpSameQuantum:
 			result := "0"
 			if x.SameQuantum(y) {
@@ -239,6 +236,16 @@ func checkText(c *Case, got string, flags Condition) error {
 func parseInputs(ctx Context, c *Case) (x, y, u *Big, err error) {
 	var operands [3]*Big
 	for i, d := range c.Inputs {
+		if d == "#" {
+			// Only operations with a decimal result and a checked operand
+			// can report invalid operation for a missing reference.
+			switch c.Op {
+			case OpClass, OpSameQuantum, OpCanonical, OpCopy, OpCopyAbs,
+				OpCopyNegate, OpCopySign, OpApply, OpToIntegral, OpToIntegralX:
+				return nil, nil, nil, fmt.Errorf("%s does not accept null operands", c.Op)
+			}
+			continue
+		}
 		v := WithContext(ctx)
 		if _, ok := v.SetString(string(d)); !ok || v.Context.Conditions != 0 {
 			return nil, nil, nil, fmt.Errorf("invalid operand %d: %q (%v)", i+1, d, v.Context.Conditions)

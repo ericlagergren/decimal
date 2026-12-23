@@ -37,6 +37,9 @@ func (z *Big) Rotate(x, y *Big) *Big {
 }
 
 func (c Context) moveDigits(z, x, y *Big, rotate bool) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, x, y) {
 		return z
 	}
