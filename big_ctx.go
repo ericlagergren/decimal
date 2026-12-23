@@ -1195,26 +1195,52 @@ func (c Context) FMA(z, x, y, u *Big) *Big {
 
 // Hypot sets z to Sqrt(p*p + q*q) and returns z.
 func (c Context) Hypot(z, p, q *Big) *Big {
-	if z.CheckNaNs(p, q) {
+	if z.invalidContext(c) || z.checkNaNs(p, q, 0) {
 		return z
 	}
-
-	ctx := c.dup()
-	ctx.Precision++
-
-	p0 := getDec(ctx)
-	ctx.Mul(p0, p, p)
-
-	if p == q {
-		ctx.Sqrt(z, ctx.Add(z, p0, p0))
-	} else {
-		q0 := getDec(ctx)
-		ctx.Mul(q0, q, q)
-		ctx.Sqrt(z, ctx.Add(z, p0, q0))
-		putDec(q0)
+	if p.IsInf(0) || q.IsInf(0) {
+		return z.SetInf(false)
 	}
-	putDec(p0)
+	if p.CmpAbs(q) < 0 {
+		p, q = q, p
+	}
+	if q.isZero() {
+		return c.finish(z.CopyAbs(p))
+	}
 
+	// Factor out a common power of ten so the larger magnitude
+	// lies in [1, 10). Only the final result needs to fit in c.
+	scale := p.adjusted()
+	ideal := min(p.exp, q.exp)
+	digits := max(p.Precision(), c.precision())
+	if scale-q.adjusted() > digits+1 {
+		// The correction to |p| is positive and too small to
+		// affect any digit except through rounding.
+		return c.Add(z, z.CopyAbs(p), New(1, digits+2-scale))
+	}
+
+	ctx := Context{Precision: c.precision() + defaultExtraPrecision}
+	p0 := getDec(ctx).Copy(p)
+	q0 := getDec(ctx).Copy(q)
+	p0.exp -= scale
+	q0.exp -= scale
+	ctx.Mul(p0, p0, p0)
+	ctx.Mul(q0, q0, q0)
+	ctx.Sqrt(p0, ctx.Add(p0, p0, q0))
+	z.Copy(p0)
+	z.Context.Conditions |= p0.Context.Conditions | q0.Context.Conditions
+	putDec(q0)
+	putDec(p0)
+	if !z.IsFinite() {
+		return z
+	}
+	z.exp += scale
+
+	// Keep the preferred exponent of an exact root when it fits.
+	if n := min(z.exp-ideal, c.precision()-z.Precision()); n > 0 {
+		c.shiftl(z, uint64(n))
+		z.exp -= n
+	}
 	return c.finish(z)
 }
 
