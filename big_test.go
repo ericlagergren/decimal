@@ -236,22 +236,17 @@ func neg(str string, n uint) string { return str[:n+2] }
 func pos(str string, n uint) string { return str[1 : n+2] }
 
 func equal(x, y *Big) bool {
-	if x.Signbit() != y.Signbit() {
+	if x.Signbit() != y.Signbit() || x.Context.Conditions != y.Context.Conditions {
 		return false
 	}
-	if x.IsFinite() != y.IsFinite() {
-		return false
+	switch {
+	case x.IsNaN(0):
+		return y.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.Payload() == y.Payload()
+	case x.IsInf(0):
+		return y.IsInf(0)
+	default:
+		return y.IsFinite() && x.Cmp(y) == 0 && x.Scale() == y.Scale() && x.Precision() == y.Precision()
 	}
-	if !x.IsFinite() {
-		return (x.IsInf(0) && y.IsInf(0)) || (x.IsNaN(0) && y.IsNaN(0))
-	}
-	if x.Context.Conditions != y.Context.Conditions {
-		return false
-	}
-	cmp := x.Cmp(y) == 0
-	scl := x.Scale() == y.Scale()
-	prec := x.Precision() == y.Precision()
-	return cmp && scl && prec
 }
 
 var rnd = rand.New(rand.NewSource(0))
@@ -1024,32 +1019,79 @@ got   : %q
 }
 
 func TestBig_Scan(t *testing.T) {
-	// TODO(eric): this
-}
-
-func TestBig_SetFloat64(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping testing all 32-bit floats in short mode")
-	}
-
-	const eps = 1e-15
-	z := WithPrecision(17)
-	for x := uint32(0); x != math.MaxUint32; x++ {
-		f := float64(math.Float32frombits(x))
-		zf, _ := z.SetFloat64(f).Float64()
-		if math.Float64bits(zf) != math.Float64bits(f) {
-			if isSpecial(f) || isSpecial(zf) || math.Abs(zf-f) > eps {
-				t.Fatalf(`#%d:
-wanted: %g
-got   : %g
-`, x, f, zf)
-			}
+	// Reuse a receiver across transitions between representations.
+	var z Big
+	for _, s := range []string{"18446744073709551616", "-0.00", "Infinity", "-sNaN17", "1.2500"} {
+		n, err := fmt.Sscan(s, &z)
+		if n != 1 || err != nil || z.String() != s || z.Context.Conditions != 0 {
+			t.Errorf("Sscan(%q) = %d, %v, %s (%s)", s, n, err, &z, z.Context.Conditions)
 		}
 	}
 }
 
-func isSpecial(f float64) bool {
-	return math.IsInf(f, 0) || math.IsNaN(f)
+func TestEqualSpecials(t *testing.T) {
+	for _, pair := range [][2]string{{"NaN1", "NaN2"}, {"sNaN", "NaN"}, {"-0", "0"}, {"1.0", "1"}} {
+		x, _ := new(Big).SetString(pair[0])
+		y, _ := new(Big).SetString(pair[1])
+		if equal(x, y) {
+			t.Errorf("equal(%s, %s)", x, y)
+		}
+	}
+	x := new(Big).SetInf(false)
+	y := new(Big).SetInf(false)
+	y.Context.Conditions = DivisionByZero
+	if equal(x, y) {
+		t.Error("lost flags on infinity")
+	}
+}
+
+func TestBig_SetFloat64(t *testing.T) {
+	z := WithPrecision(17)
+	var got, want big.Rat
+	check := func(f float64) {
+		z.SetFloat64(f)
+		if z.Signbit() != math.Signbit(f) {
+			t.Fatalf("SetFloat64(%g) changed sign", f)
+		}
+		switch {
+		case math.IsNaN(f):
+			// SetFloat64 canonicalizes the NaN payload.
+			if !z.IsNaN(+1) {
+				t.Fatalf("SetFloat64(NaN) = %s", z)
+			}
+		case math.IsInf(f, 0):
+			if !z.IsInf(0) {
+				t.Fatalf("SetFloat64(%g) = %s", f, z)
+			}
+		default:
+			if !z.IsFinite() || z.Rat(&got).Cmp(want.SetFloat64(f)) != 0 {
+				t.Fatalf("SetFloat64(%g) = %s, want %s", f, z, &want)
+			}
+		}
+	}
+
+	// Exercise both signs and each binary32 exponent, including the
+	// subnormal/normal boundary and the last mantissa before each carry.
+	for exponent := uint32(0); exponent < 256; exponent++ {
+		for _, mantissa := range []uint32{0, 1, 1 << 22, 1<<23 - 1} {
+			f := float64(math.Float32frombits(exponent<<23 | mantissa))
+			check(f)
+			check(-f)
+		}
+	}
+	for _, f := range []float64{
+		math.SmallestNonzeroFloat64, math.MaxFloat64, math.Pi,
+		math.Nextafter(1, 0), math.Nextafter(1, 2),
+	} {
+		check(f)
+		check(-f)
+	}
+
+	if !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1" {
+		for x := uint64(0); x <= math.MaxUint32; x++ {
+			check(float64(math.Float32frombits(uint32(x))))
+		}
+	}
 }
 
 func TestSin(t *testing.T) {
@@ -1143,21 +1185,21 @@ got:    %q
 }
 
 func TestTan(t *testing.T) {
-	diff := new(Big)
-	eps := new(Big)
-
 	for i, tt := range []struct {
 		x, r string
 	}{
-		// note the expected values came from wolframalpha.com
-		// the first group is|theta|< Pi/2
+		// Evaluate the exact decimal inputs, including truncated multiples
+		// of π. References agree at 260 and 420 digits in mpmath after
+		// rounding to the precision of each expected value.
+
+		// |x| < π/2
 		{"0", "0"},
 		{pos(_pi_4, 100), "0.9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999998"},
 		{neg(_pi_4, 100), "-0.9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999998"},
 		{pos(_pi_3, 100), "1.732050807568877293527446341505872366942805253810380628055806979451933016908800037081146186757248574"},
 		{neg(_pi_3, 100), "-1.732050807568877293527446341505872366942805253810380628055806979451933016908800037081146186757248574"},
 
-		// "near" pi/2 .. because at p/2 with infinite precision the result would be Inf
+		// Near ±π/2
 		{"1.4000000000000000000000000", "5.7978837154828896437077202"},
 		{"-1.4000000000000000000000000", "-5.7978837154828896437077202"},
 		{pos(_pi_2, 17), "5.1998506188720271E16"},
@@ -1169,13 +1211,13 @@ func TestTan(t *testing.T) {
 		{pos(_pi_2, 60), "4.35510876003321014579598280859551726015883372322953933150280E59"},
 		{neg(_pi_2, 60), "-4.35510876003321014579598280859551726015883372322953933150280E59"},
 
-		// the next group is   Pi/2 < |theta|
+		// |x| > π/2
 		{pos(_2pi_3, 100), "-1.732050807568877293527446341505872366942805253810380628055806979451933016908800037081146186757248578"},
 		{neg(_2pi_3, 100), "1.732050807568877293527446341505872366942805253810380628055806979451933016908800037081146186757248578"},
 		{pos(_3pi_4, 100), "-1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002"},
 		{neg(_3pi_4, 100), "1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002"},
-		{pos(_pi, 100), "0"},
-		{neg(_pi, 100), "0"},
+		{pos(_pi, 100), "-9.821480865132823066470938446095505822317253594081284811174502841027019385211055596446229489549303820E-100"},
+		{neg(_pi, 100), "9.821480865132823066470938446095505822317253594081284811174502841027019385211055596446229489549303820E-100"},
 		{pos(_5pi_4, 100), "0.999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999998"},
 		{neg(_5pi_4, 100), "-0.999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999998"},
 		{pos(_4pi_3, 100), "1.732050807568877293527446341505872366942805253810380628055806979451933016908800037081146186757248574"},
@@ -1184,26 +1226,28 @@ func TestTan(t *testing.T) {
 		{neg(_5pi_3, 100), "1.732050807568877293527446341505872366942805253810380628055806979451933016908800037081146186757248578"},
 		{pos(_7pi_4, 100), "-1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002"},
 		{neg(_7pi_4, 100), "1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002"},
-		{pos(_2pi, 100), "0"},
-		{neg(_2pi, 100), "0"},
+		{pos(_2pi, 100), "-9.642961730265646132941876892191011644634507188162569622349005682054038770422111192892458979098607639E-100"},
+		{neg(_2pi, 100), "9.642961730265646132941876892191011644634507188162569622349005682054038770422111192892458979098607639E-100"},
 	} {
-		x, _ := new(Big).SetString(tt.x)
-		r, _ := new(Big).SetString(tt.r)
-		z := new(Big)
-		ctx := Context{Precision: r.Precision()}
-
-		ctx.Tan(z, x)
-		scale := z.Context.Precision
-		if scale == 0 {
-			scale = DefaultPrecision
+		x, ok := new(Big).SetString(tt.x)
+		if !ok {
+			t.Fatalf("invalid input %q", tt.x)
 		}
-		eps.SetMantScale(1, scale)
-		if z.Cmp(r) != 0 && ctx.Sub(diff, r, z).CmpAbs(eps) > 0 {
-			t.Errorf(`#%d: Tan(%s)
-wanted: %s
-got   : %s
-diff  : %s
-`, i, x, r, z, diff)
+		want, ok := new(Big).SetString(tt.r)
+		if !ok {
+			t.Fatalf("invalid reference %q", tt.r)
+		}
+		ctx := Context{Precision: want.Precision()}
+		got := ctx.Tan(new(Big), x)
+		flags := Inexact | Rounded
+		if x.Sign() == 0 {
+			flags = 0
+		}
+		if got.Context.Conditions != flags {
+			t.Errorf("#%d: Tan(%s) flags = %s, want %s", i, x, got.Context.Conditions, flags)
+		}
+		if !got.IsFinite() || got.Signbit() != want.Signbit() || got.Cmp(want) != 0 {
+			t.Errorf("#%d: Tan(%s) at precision %d = %s, want %s", i, x, ctx.Precision, got, want)
 		}
 	}
 }

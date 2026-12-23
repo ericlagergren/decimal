@@ -1,13 +1,20 @@
 package decimal
 
 import (
-	"fmt"
+	"bytes"
 	"io"
 	"math"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
 )
+
+// Discard any partial coefficient or diagnostic accumulated before the
+// syntax error. Otherwise those digits become a spurious NaN payload.
+func (z *Big) conversionSyntax() {
+	z.SetNaN(false)
+	z.Context.Conditions |= ConversionSyntax
+}
 
 func (z *Big) scan(r io.ByteScanner) error {
 	if debug {
@@ -44,8 +51,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 	if err != nil {
 		switch err {
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -66,8 +72,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 			z.form = qnan
 			return io.ErrUnexpectedEOF
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -82,8 +87,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 		case Overflow:
 			z.xflow(MinScale, true, neg)
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -205,6 +209,13 @@ func (z *Big) scanInfinity(r io.ByteScanner) (form, error) {
 			return 0, ConversionSyntax
 		}
 	}
+	// The full spelling, like the short form, must end the input.
+	if _, err := r.ReadByte(); err != io.EOF {
+		if err != nil {
+			return 0, err
+		}
+		return 0, ConversionSyntax
+	}
 	return inf, nil
 }
 
@@ -269,9 +280,13 @@ Loop:
 	}
 
 	if big || z.compact == c.Inflated {
-		z.unscaled.SetString(string(buf), 10)
+		// Overflow implies at least one nonzero digit. Count the digits
+		// directly instead of constructing a power of ten in BigLength.
+		// Keep the original buffer length for the scale below.
+		digits := bytes.TrimLeft(buf, "0")
+		z.unscaled.SetString(string(digits), 10)
 		z.compact = c.Inflated
-		z.precision = arith.BigLength(&z.unscaled)
+		z.precision = len(digits)
 	} else {
 		z.precision = arith.Length(z.compact)
 	}
@@ -355,24 +370,4 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		z.exp += int(exp)
 	}
 	return nil
-}
-
-// byteReader implementation borrowed from math/big/intconv.go
-
-// byteReader is a local wrapper around fmt.ScanState; it implements the
-// io.ByteReader interface.
-type byteReader struct {
-	fmt.ScanState
-}
-
-func (r byteReader) ReadByte() (byte, error) {
-	ch, size, err := r.ReadRune()
-	if size != 1 && err == nil {
-		err = fmt.Errorf("invalid rune %#U", ch)
-	}
-	return byte(ch), err
-}
-
-func (r byteReader) UnreadByte() error {
-	return r.UnreadRune()
 }

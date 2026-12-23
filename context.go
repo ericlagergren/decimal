@@ -2,6 +2,7 @@ package decimal
 
 import (
 	"fmt"
+	"math/big"
 	"strings"
 
 	"github.com/ericlagergren/decimal/internal/c"
@@ -47,8 +48,8 @@ type Context struct {
 	// result in an error.
 	Traps Condition
 
-	// Conditions are a set of the most recent exceptional
-	// conditions to occur during an operation.
+	// Conditions records exceptional conditions until explicitly cleared.
+	// Err also considers the signal associated with each condition.
 	Conditions Condition
 
 	// RoundingMode determines how a decimal is rounded.
@@ -57,6 +58,11 @@ type Context struct {
 	// OperatingMode which dictates how the decimal operates under certain
 	// conditions. See OperatingMode for more information.
 	OperatingMode OperatingMode
+
+	// Clamp limits the exponent of a finite result to Emax-precision+1.
+	// An exact fold-down appends coefficient zeros and signals Clamped.
+	// Clamped NaNs have at most precision-1 diagnostic digits.
+	Clamp bool
 }
 
 // dup returns the Context, but with a non-zero Precision.
@@ -87,10 +93,37 @@ func (c Context) emin() int {
 	return MinScale
 }
 
-// Err returns non-nil if there are any trapped exceptional
-// conditions.
+// maxExponent is the largest permitted exponent of a coefficient.
+func (c Context) maxExponent() int {
+	if c.Clamp && c.precision() != UnlimitedPrecision {
+		return c.etop()
+	}
+	return c.emax()
+}
+
+func (c Context) payloadDigits() int {
+	n := c.precision()
+	if c.Clamp {
+		n--
+	}
+	return n
+}
+
+// Err returns the trapped conditions, or nil if none are trapped.
+// In GDA mode an InvalidOperation trap also matches ConversionSyntax,
+// DivisionImpossible, DivisionUndefined and InvalidContext. The specific
+// conditions can be trapped independently. Err leaves Conditions intact.
 func (c Context) Err() error {
-	if m := c.Conditions & c.Traps; m != 0 {
+	if c.OperatingMode == Go {
+		return nil
+	}
+	// GDA groups several conditions under the invalid-operation signal.
+	// Preserve their individual bits for callers inspecting Conditions.
+	flags := c.Conditions
+	if flags&(ConversionSyntax|DivisionImpossible|DivisionUndefined|InvalidContext) != 0 {
+		flags |= InvalidOperation
+	}
+	if m := flags & c.Traps; m != 0 {
 		return m
 	}
 	return nil
@@ -188,13 +221,22 @@ const (
 	ToPositiveInf                           // == IEEE 754-2008 roundTowardPositive
 	ToNearestTowardZero                     // no IEEE 754-2008 equivalent
 
+	// Round05Up rounds toward zero unless the last retained digit
+	// would be 0 or 5 and a nonzero digit was discarded. In that
+	// case it rounds away from zero (GDA round-05up).
+	Round05Up
+
 	unnecessary // placeholder for x / y with UnlimitedPrecision.
 )
 
 //go:generate stringer -type RoundingMode
 
-func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
+// needsInc reports whether to increment the retained coefficient q
+// after discarding a nonzero remainder compared with half a unit by r.
+func (m RoundingMode) needsInc(q uint64, r int, pos bool) bool {
 	switch m {
+	case Round05Up:
+		return q%5 == 0
 	case AwayFromZero:
 		return true // always up
 	case ToZero:
@@ -204,14 +246,11 @@ func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
 	case ToNegativeInf:
 		return !pos // down if negative
 
-	//  r <  0: closer to higher
-	//  r == 0: halfway
-	//  r >  0: closer to lower
 	case ToNearestEven:
 		if r != 0 {
 			return r > 0
 		}
-		return odd
+		return q&1 != 0
 	case ToNearestAway:
 		return r >= 0
 	case ToNearestTowardZero:
@@ -221,32 +260,50 @@ func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
 	}
 }
 
+// needsIncBig uses all words only for round-05up. Both 2^32 and 2^64
+// are 1 modulo 5, so the sum of the word residues gives q modulo 5.
+func (m RoundingMode) needsIncBig(q *big.Int, r int, pos bool) bool {
+	if m == Round05Up {
+		var sum uint64
+		for _, w := range q.Bits() {
+			sum += uint64(w % 5)
+		}
+		return sum%5 == 0
+	}
+	return m.needsInc(q.Uint64(), r, pos)
+}
+
+// overflowToInf reports whether overflow rounds past the largest
+// finite coefficient, whose last digit is 9.
+func (m RoundingMode) overflowToInf(pos bool) bool {
+	return m.needsInc(9, 1, pos)
+}
+
 // OperatingMode dictates how the decimal approaches specific non-numeric
 // operations like conversions to strings and panicking on NaNs.
 type OperatingMode uint8
 
 const (
-	// GDA strictly adheres to the General Decimal Arithmetic Specification
-	// Version 1.70. In particular:
-	//
-	//  - at does not panic
-	//  - all arithmetic operations will be rounded down to the proper precision
-	//    if necessary
-	//  - it utilizes traps to set both Context.Err and Context.Conditions
-	//  - its string forms of qNaN, sNaN, +Inf, and -Inf are "NaN", "sNaN",
-	//    "Infinity", and "-Infinity", respectively
-	//
+	// GDA follows General Decimal Arithmetic. It rounds results to the
+	// requested precision and records exceptional conditions. Invalid
+	// operations generate a quiet NaN without diagnostic digits. A NaN
+	// operand retains its sign and the payload digits that fit.
 	GDA OperatingMode = iota
 	// Go adheres to typical Go idioms. In particular:
 	//
 	//  - it panics on NaN values
 	//  - has lossless (i.e., without rounding) addition, subtraction, and
 	//    multiplication
-	//  - traps are ignored; it does not set Context.Err or Context.Conditions
+	//  - traps are ignored by Context.Err. Conditions may still be recorded.
 	//  - its string forms of qNaN, sNaN, +Inf, and -Inf are "NaN", "NaN",
 	//     "+Inf", and "-Inf", respectively
 	//
 	Go
+	// GDAWithDiagnostics preserves the historical extension that
+	// encodes operation-specific reason codes in generated NaNs.
+	// For example, zero times infinity produces NaN20. Otherwise it
+	// follows GDA, including the propagation of operand payloads.
+	GDAWithDiagnostics
 )
 
 //go:generate stringer -type OperatingMode

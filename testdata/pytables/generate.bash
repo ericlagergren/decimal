@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-
-set -xeuo pipefail
-
-time ./tables.py 2500
+set -euo pipefail
+cd "$(dirname "$0")"
+if (( $# == 0 )); then
+    set -- 2500
+fi
+python3 tables.py "$@"

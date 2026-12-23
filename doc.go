@@ -27,11 +27,10 @@
 // Instead, this library accepts a simple ``int'' which can be derived from an
 // existing decimal if required.
 //
-// It contains two modes of operation designed to make transitioning to various
-// GDA "quirks" (like always rounding lossless operations) easier.
-//
-//     GDA: strictly adhere to the GDA specification (default)
-//     Go: utilize Go idioms, more flexibility
+// The default GDA mode generates a bare NaN for invalid operations.
+// To retain historical operation codes in generated NaNs, set the
+// context's OperatingMode to GDAWithDiagnostics. Both modes propagate
+// numeric payloads supplied by NaN operands. Go mode panics on NaNs.
 //
 // Goals
 //

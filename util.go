@@ -24,35 +24,38 @@ func (z *Big) norm() *Big {
 	return z
 }
 
-// fix check for overflow, underflow, and clamping.
+// fix checks for overflow, underflow, and clamping.
 func (c Context) fix(z *Big) *Big {
+	if z.isSpecial() {
+		return z
+	}
 	adj := z.adjusted()
 
 	if adj > c.emax() {
-		prec := c.precision()
-
 		if z.isZero() {
-			z.exp = c.emax()
+			z.exp = c.maxExponent()
 			z.Context.Conditions |= Clamped
 			return z
 		}
 
-		switch m := c.RoundingMode; m {
-		case ToNearestAway, ToNearestEven, ToNearestTowardZero:
-			z.SetInf(z.Signbit())
-		case AwayFromZero:
-			// OK
-		case ToZero:
-			z.exp = c.emax() - prec + 1
-		case ToPositiveInf, ToNegativeInf:
-			if m == ToPositiveInf == z.Signbit() {
-				z.exp = c.emax() - prec + 1
-			} else {
-				z.SetInf(false)
-			}
-		}
 		z.Context.Conditions |= Overflow | Inexact | Rounded
-		return z
+		neg := z.Signbit()
+		m := c.RoundingMode
+		if c.precision() != UnlimitedPrecision && !m.overflowToInf(!neg) {
+			// Round toward a finite value with the original sign.
+			maxfor(&z.unscaled, c.precision(), +1)
+			z.exp = c.etop()
+			return z.norm()
+		}
+		return z.SetInf(neg)
+	}
+
+	// The adjusted exponent fits, so appending these zeros cannot
+	// exceed the context precision. Zero needs no coefficient shift.
+	if c.Clamp && z.exp > c.maxExponent() {
+		c.shiftl(z, uint64(z.exp-c.maxExponent()))
+		z.exp = c.maxExponent()
+		z.Context.Conditions |= Clamped
 	}
 
 	if adj < c.emin() {
@@ -68,11 +71,19 @@ func (c Context) fix(z *Big) *Big {
 
 		z.Context.Conditions |= Subnormal
 		if z.exp < tiny {
-			if c.shiftr(z, uint64(tiny-z.exp)) {
-				z.compact = 1
-			}
+			// Round once, directly to the smallest permitted exponent.
+			shift := uint64(tiny - z.exp)
 			z.exp = tiny
-			z.Context.Conditions |= Underflow
+			z.Context.Conditions |= Rounded
+			if !c.shiftr(z, shift) {
+				z.Context.Conditions |= Underflow
+			}
+			// Division may have normalized a carry. Keep the extra
+			// digit here since a subnormal has room for it.
+			if z.exp > tiny {
+				c.shiftl(z, 1)
+				z.exp = tiny
+			}
 			if z.isZero() {
 				z.Context.Conditions |= Clamped
 			}
@@ -100,17 +111,17 @@ func alias(z, x *big.Int) *big.Int {
 func (z *Big) invalidContext(c Context) bool {
 	switch {
 	case c.Precision < 0:
-		z.setNaN(InvalidContext, qnan, invctxpltz)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpltz)
 	case c.Precision > UnlimitedPrecision:
-		z.setNaN(InvalidContext, qnan, invctxpgtu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpgtu)
 	case c.RoundingMode >= unnecessary:
-		z.setNaN(InvalidContext, qnan, invctxrmode)
-	case c.OperatingMode > Go:
-		z.setNaN(InvalidContext, qnan, invctxomode)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxrmode)
+	case c.OperatingMode > GDAWithDiagnostics:
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxomode)
 	case c.MaxScale > MaxScale:
-		z.setNaN(InvalidContext, qnan, invctxsgtu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsgtu)
 	case c.MinScale < MinScale:
-		z.setNaN(InvalidContext, qnan, invctxsltu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsltu)
 	default:
 		return false
 	}
