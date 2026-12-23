@@ -33,7 +33,7 @@ func (c Context) fix(z *Big) *Big {
 
 	if adj > c.emax() {
 		if z.isZero() {
-			z.exp = c.emax()
+			z.exp = c.maxExponent()
 			z.Context.Conditions |= Clamped
 			return z
 		}
@@ -49,6 +49,14 @@ func (c Context) fix(z *Big) *Big {
 			return z.norm()
 		}
 		return z.SetInf(neg)
+	}
+
+	// The adjusted exponent fits, so appending these zeros cannot
+	// exceed the context precision. Zero needs no coefficient shift.
+	if c.Clamp && z.exp > c.maxExponent() {
+		c.shiftl(z, uint64(z.exp-c.maxExponent()))
+		z.exp = c.maxExponent()
+		z.Context.Conditions |= Clamped
 	}
 
 	if adj < c.emin() {

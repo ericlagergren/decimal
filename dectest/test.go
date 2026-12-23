@@ -137,38 +137,6 @@ func arity(op Op) int {
 	return 0
 }
 
-// unclampedArithmetic selects finite cases where a fixed-width format's
-// exponent restriction cannot change the reference result. Inputs must
-// already fit, and a folded result could only have exponent Etop. Keep
-// that boundary and every case expecting Clamped out of this subset.
-func unclampedArithmetic(c *Case) bool {
-	switch c.Op {
-	case OpAbs, OpAdd, OpSubtract, OpMinus, OpPlus, OpMultiply, OpDivide, OpDivideInt,
-		OpRemainder, OpFMA, OpSquareRoot, OpQuantize, OpReduce, OpMax, OpMin,
-		OpMaxMag, OpMinMag, OpCopy, OpCopyAbs, OpCopyNegate, OpCopySign,
-		OpNextMinus, OpNextPlus, OpToIntegral, OpToIntegralX:
-	default:
-		return false
-	}
-	if c.Conditions & ^(Inexact|Rounded|Subnormal|Underflow) != 0 ||
-		c.Prec < MinPrecision || c.Prec > MaxPrecision ||
-		c.MinScale >= 0 || c.MinScale < MinScale || c.MaxScale <= 0 || c.MaxScale > MaxScale {
-		return false
-	}
-	tiny, top := c.MinScale-c.Prec+1, c.MaxScale-c.Prec+1
-	fits := func(d Data, maxExp int) bool {
-		v, ok := new(Big).SetString(string(d))
-		return ok && v.Context.Conditions == 0 && v.IsFinite() &&
-			v.Precision() <= c.Prec && -v.Scale() >= tiny && -v.Scale() <= maxExp
-	}
-	for _, d := range c.Inputs {
-		if !fits(d, top) {
-			return false
-		}
-	}
-	return fits(c.Output, top-1)
-}
-
 func skipReason(c *Case) string {
 	if _, ok := skip[c.ID]; ok {
 		return "excluded ID"
@@ -181,16 +149,6 @@ func skipReason(c *Case) string {
 	}
 	if arity(c.Op) == 0 {
 		return c.Op.String()
-	}
-	// Classification and comparison results need no exponent clamping.
-	if c.Clamp {
-		switch c.Op {
-		case OpClass, OpCompare, OpCompareSig, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
-		default:
-			if !unclampedArithmetic(c) {
-				return "clamp"
-			}
-		}
 	}
 	for _, d := range c.Inputs {
 		if strings.HasPrefix(string(d), "#") {
@@ -222,7 +180,7 @@ func evaluate(c *Case) error {
 	if c.Prec < MinPrecision {
 		return fmt.Errorf("invalid precision %d", c.Prec)
 	}
-	ctx := Context{Precision: c.Prec, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale}
+	ctx := Context{Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale}
 	z := WithContext(ctx)
 	if c.Op == OpToSci {
 		// Pass malformed literals to the parser intact and check its status.

@@ -2192,7 +2192,7 @@ func (c Context) Quantize(z *Big, n int) *Big {
 
 	if z.isZero() {
 		z.exp = n
-		return z
+		return c.fix(z)
 	}
 
 	if z.adjusted() > c.emax() {
@@ -2245,11 +2245,8 @@ func (c Context) Quantize(z *Big, n int) *Big {
 			z.exp = n
 		}
 	}
-	// Quantize can signal Subnormal, but never Underflow.
-	if !z.isZero() && z.adjusted() < c.emin() {
-		z.Context.Conditions |= Subnormal
-	}
-	return z
+	// The quantum is at least Etiny, so fix cannot signal Underflow.
+	return c.fix(z)
 }
 
 // Quo sets z to x / y and returns z.
@@ -2811,7 +2808,7 @@ func (c Context) Reduce(z *Big) *Big {
 		z.validate()
 	}
 	c.Round(z)
-	return c.reduceTo(z, c.emax())
+	return c.reduceTo(z, c.maxExponent())
 }
 
 // reduceTo removes trailing zeros without raising the exponent past limit.
@@ -3106,7 +3103,7 @@ func (c Context) Sqrt(z, x *Big) *Big {
 	root.Sqrt(&n)
 	exact := square.Mul(&root, &root).Cmp(&n) == 0
 	if exact && exp <= ideal {
-		return z.SetBigMantScale(&root, -ideal)
+		return c.fix(z.SetBigMantScale(&root, -ideal))
 	}
 	if c.precision() == UnlimitedPrecision {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
@@ -3187,7 +3184,8 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 //
 // See Big.SetString for valid formats. In GDA mode a NaN literal
 // must use NaN or sNaN and its payload, excluding leading zeros,
-// must fit the context precision. Otherwise ConversionSyntax is set.
+// must fit the context precision (one fewer digit with Clamp).
+// Otherwise ConversionSyntax is set.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
 	// Both GDA modes use the same literal grammar and payload limits.
 	if c.OperatingMode == GDAWithDiagnostics {
@@ -3202,7 +3200,7 @@ func (c Context) SetString(z *Big, s string) (*Big, bool) {
 			s = s[1:]
 		}
 		explicitQuiet := len(s) > 0 && (s[0] == 'q' || s[0] == 'Q')
-		limit, fits := arith.Pow10(uint64(c.precision()))
+		limit, fits := arith.Pow10(uint64(c.payloadDigits()))
 		if explicitQuiet || (fits && uint64(z.Payload()) >= limit) {
 			z.SetNaN(false)
 			z.Context.Conditions |= ConversionSyntax

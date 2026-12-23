@@ -233,7 +233,7 @@ func (c Context) checkNaNs(z, x, y *Big) bool {
 	// precision of 20 or more accommodates every uint64 payload.
 	p := n.Payload()
 	if c.OperatingMode != Go && p != 0 {
-		if limit, ok := arith.Pow10(uint64(c.precision())); ok {
+		if limit, ok := arith.Pow10(uint64(c.payloadDigits())); ok {
 			p %= Payload(limit)
 		}
 	}

@@ -57,6 +57,11 @@ type Context struct {
 	// OperatingMode which dictates how the decimal operates under certain
 	// conditions. See OperatingMode for more information.
 	OperatingMode OperatingMode
+
+	// Clamp limits the exponent of a finite result to Emax-precision+1.
+	// An exact fold-down appends coefficient zeros and signals Clamped.
+	// Clamped NaNs have at most precision-1 diagnostic digits.
+	Clamp bool
 }
 
 // dup returns the Context, but with a non-zero Precision.
@@ -85,6 +90,22 @@ func (c Context) emin() int {
 		return c.MinScale
 	}
 	return MinScale
+}
+
+// maxExponent is the largest permitted exponent of a coefficient.
+func (c Context) maxExponent() int {
+	if c.Clamp && c.precision() != UnlimitedPrecision {
+		return c.etop()
+	}
+	return c.emax()
+}
+
+func (c Context) payloadDigits() int {
+	n := c.precision()
+	if c.Clamp {
+		n--
+	}
+	return n
 }
 
 // Err returns the trapped conditions, or nil if none are trapped.
