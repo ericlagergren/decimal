@@ -1750,43 +1750,19 @@ func (c Context) Neg(z, x *Big) *Big {
 	return c.finish(z)
 }
 
-// NextMinus sets z to the smallest representable number that's
-// smaller than x and returns z.
-//
-// If x is negative infinity the result will be negative
-// infinity. If the result is zero its sign will be negative and
-// its scale will be MinScale.
+// NextMinus sets z to the greatest representable number less than x.
+// Negative infinity is unchanged. A zero result is positive.
 func (c Context) NextMinus(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if c.CheckNaNs(z, x, nil) {
-		return z
-	}
-
-	if x.IsInf(0) {
-		if x.IsInf(-1) {
-			return z.SetInf(true)
-		}
-		m := &z.unscaled
-		maxfor(m, c.precision(), +1)
-		return z.SetBigMantScale(m, -c.etop())
-	}
-
-	c.RoundingMode = ToNegativeInf
-	c.Set(z, x)
-	c.Sub(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
-	z.Context.Conditions &= c.Conditions
-	return z
+	return c.next(z, x, ToNegativeInf)
 }
 
-// NextPlus sets z to the largest representable number that's
-// larger than x and returns z.
-//
-// If x is positive infinity the result will be positive
-// infinity. If the result is zero it will be positive and its
-// scale will be MaxScale.
+// NextPlus sets z to the least representable number greater than x.
+// Positive infinity is unchanged. A zero result is negative.
 func (c Context) NextPlus(z, x *Big) *Big {
+	return c.next(z, x, ToPositiveInf)
+}
+
+func (c Context) next(z, x *Big, direction RoundingMode) *Big {
 	if debug {
 		x.validate()
 	}
@@ -1794,19 +1770,42 @@ func (c Context) NextPlus(z, x *Big) *Big {
 		return z
 	}
 
+	down := direction == ToNegativeInf
+	if x.IsInf(0) && x.Signbit() == down {
+		return z.Copy(x)
+	}
+	if c.precision() == UnlimitedPrecision {
+		// Without a precision limit there is no adjacent finite value.
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext, qnan, 0)
+	}
 	if x.IsInf(0) {
-		if x.IsInf(+1) {
-			return z.SetInf(false)
-		}
-		m := &z.unscaled
-		maxfor(m, c.precision(), -1)
-		return z.SetBigMantScale(m, -c.etop())
+		maxfor(&z.unscaled, c.precision(), 1)
+		return z.SetBigMantScale(&z.unscaled, -c.etop()).SetSignbit(!down)
+	}
+	if x.isZero() {
+		return z.setTriple(1, 0, c.etiny()).SetSignbit(down)
 	}
 
-	c.RoundingMode = ToPositiveInf
-	c.Set(z, x)
-	c.Add(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
-	z.Context.Conditions &= c.Conditions
+	// A directed rounding that changes x already gives the neighbor.
+	// Stepping first can skip it, e.g. 1.2399999 toward +Inf at
+	// precision 3 and Emin -2. Keep these flags private even if z == x.
+	c.OperatingMode = GDA
+	c.RoundingMode = direction
+	var rounded Big
+	if x.Precision() > c.precision() || x.exp < c.etiny() || x.adjusted() > c.emax() {
+		c.Round(rounded.Copy(x))
+		if rounded.Context.Conditions&Inexact != 0 {
+			return z.Copy(&rounded)
+		}
+		x = &rounded
+	}
+
+	// x is representable. Move by less than one unit at Etiny and
+	// round in the requested direction, including in Go mode.
+	old := z.Context.Conditions
+	delta := new(Big).SetMantScale(1, -c.etiny()+1).SetSignbit(down)
+	c.Add(z, x, delta)
+	z.Context.Conditions = old
 	return z
 }
 
