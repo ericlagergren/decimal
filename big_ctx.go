@@ -1186,12 +1186,14 @@ func (c Context) FMA(z, x, y, u *Big) *Big {
 	if z == u {
 		product = WithContext(z.Context)
 	}
+	// Go mode can panic on a NaN in either operation. Preserve the
+	// receiver's sticky flags and any new flags even during unwinding.
+	defer func() { z.Context.Conditions = old | product.Context.Conditions }()
 	product.Context.Conditions = 0
 	c.mul(product, x, y)
 	if product.Context.Conditions&InvalidOperation == 0 {
 		c.Add(product, product, u)
 	}
-	z.Context.Conditions = old | product.Context.Conditions
 	return z.setShared(product)
 }
 
