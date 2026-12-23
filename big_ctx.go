@@ -2812,6 +2812,10 @@ func (c Context) round(z *Big) *Big {
 	c.shiftr(z, uint64(shift))
 	z.exp += shift
 	z.Context.Conditions |= Rounded
+	// A rounding carry can push the adjusted exponent past Emax.
+	if z.adjusted() > c.emax() {
+		return c.fix(z)
+	}
 	return z
 }
 
@@ -2840,18 +2844,25 @@ func (c Context) shiftl(z *Big, n uint64) {
 	z.precision = arith.BigLength(&z.unscaled)
 }
 
+// shiftr divides the coefficient by 10^n and reports whether the result is exact.
 func (c Context) shiftr(z *Big, n uint64) bool {
-	if zp := uint64(z.Precision()); n >= zp {
-		z.compact = 0
-		z.precision = 1
-		return n == zp
-	}
-
 	if z.isZero() {
-		return false
+		return true
 	}
 
 	m := c.RoundingMode
+	if n > uint64(z.Precision()) {
+		// The result is strictly below half a unit. Directed modes can
+		// still round it away from zero. For n == precision, use the
+		// ordinary division path to distinguish ties.
+		z.setZero(z.form, z.exp)
+		if m.needsInc(false, -1, !z.Signbit()) {
+			z.compact = 1
+		}
+		z.Context.Conditions |= Inexact | Rounded
+		return false
+	}
+
 	if z.isCompact() {
 		if y, ok := arith.Pow10(n); ok {
 			return z.quo(m, z.compact, z.form, y, 0)
