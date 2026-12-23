@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/rand"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,15 +15,14 @@ import (
 var (
 	maxInt, _  = new(big.Int).SetString(strings.Repeat("9", MaxIntegralDigits*2), 10)
 	maxFrac, _ = new(big.Int).SetString(strings.Repeat("9", MaxFractionalDigits*2), 10)
-	r          = rand.New(rand.NewSource(1))
 )
 
-func randInt(n *big.Int) string { return new(big.Int).Rand(r, n).String() }
-
 func TestDecimal_Value(t *testing.T) {
-	n := 100
-	if testing.Short() {
-		n = 10
+	r := rand.New(rand.NewSource(1))
+	randInt := func(n *big.Int) string { return new(big.Int).Rand(r, n).String() }
+	n := 10
+	if !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1" {
+		n = 100
 	}
 	for i := 0; i < n; i++ {
 		ip := randInt(maxInt)
@@ -36,7 +36,7 @@ func TestDecimal_Value(t *testing.T) {
 
 		v, err := d.Value()
 		if err != nil {
-			if d.Round {
+			if d.Round && len(ip) <= MaxIntegralDigits {
 				t.Fatalf("#%d: err == %#v when d.Round == true", i, err)
 			}
 			switch e := err.(*LengthError); e.Part {
@@ -72,5 +72,47 @@ func TestDecimal_Value(t *testing.T) {
 				t.Fatalf("#%d: int part too long: %d", i, len(parts[0]))
 			}
 		}
+	}
+}
+
+// Exercise each side of both size limits explicitly. The random large
+// coefficients in TestDecimal_Value usually exceed both at once.
+func TestDecimalValueLimits(t *testing.T) {
+	for _, tc := range []struct {
+		input  string
+		round  bool
+		want   string
+		part   string
+		length int
+	}{
+		{"1e131070", false, "1E+131070", "", 0},
+		{"-1e131071", true, "-1E+131071", "", 0},
+		{"1e131072", false, "", "integral", MaxIntegralDigits + 1},
+		{"-1e131079", false, "", "integral", MaxIntegralDigits + 8},
+		{"1e-16382", false, "1E-16382", "", 0},
+		{"-1e-16383", false, "-1E-16383", "", 0},
+		{"1e-16384", false, "", "fractional", MaxFractionalDigits + 1},
+		{"-1e-16391", false, "", "fractional", MaxFractionalDigits + 8},
+		{"245e-16384", true, "2.4E-16382", "", 0},
+		{"-255e-16384", true, "-2.6E-16382", "", 0},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			x, ok := new(decimal.Big).SetString(tc.input)
+			if !ok || !x.IsFinite() {
+				t.Fatal("invalid test input")
+			}
+			d := Decimal{V: x, Round: tc.round}
+			v, err := d.Value()
+			if tc.part != "" {
+				e, ok := err.(*LengthError)
+				if !ok || v != nil || e.Part != tc.part || e.N != tc.length {
+					t.Errorf("Value() = %v, %v, want %s length error for %d digits", v, err, tc.part, tc.length)
+				}
+				return
+			}
+			if err != nil || v != tc.want {
+				t.Errorf("Value() = %v, %v, want %s", v, err, tc.want)
+			}
+		})
 	}
 }

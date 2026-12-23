@@ -33,7 +33,7 @@ func (e LengthError) Error() string {
 // Value and Scan.
 type Decimal struct {
 	V     *decimal.Big
-	Round bool // round if the decimal exceeds the bounds for DECIMAL
+	Round bool // round excess fractional digits when calling Value
 	Zero  bool // return "0" if V == nil
 }
 
@@ -53,43 +53,70 @@ func (d *Decimal) Value() (driver.Value, error) {
 		return nil, errors.New("Decimal.Value: DECIMAL does not accept Infinities")
 	}
 
-	dl := v.Precision()  // length of d
-	sl := int(v.Scale()) // length of fractional part
-
-	if il := dl - sl; il > MaxIntegralDigits {
-		if !d.Round {
-			return nil, &LengthError{Part: "integral", N: il, max: MaxIntegralDigits}
-		}
-		// Rounding down the integral part automatically chops off the fractional
-		// part.
-		return v.Round(MaxIntegralDigits).String(), nil
+	if err := checkIntegral(v); err != nil {
+		return nil, err
 	}
-	if sl > MaxFractionalDigits {
-		if !d.Round {
-			return nil, &LengthError{Part: "fractional", N: sl, max: MaxFractionalDigits}
+	if d.Round && v.Scale() > MaxFractionalDigits {
+		// Leave space for a carry even when both parts are at their limits.
+		ctx := decimal.Context{
+			Precision:    MaxIntegralDigits + MaxFractionalDigits + 1,
+			RoundingMode: v.Context.RoundingMode,
 		}
-		v.Round(dl - (sl - MaxFractionalDigits))
+		v = new(decimal.Big).Copy(v)
+		if v.Scale()-MaxFractionalDigits > v.Precision() {
+			// All significant digits lie beyond the rounding digit. Keep
+			// that digit zero without constructing an enormous power of ten.
+			v.SetScale(MaxFractionalDigits + v.Precision() + 1)
+		}
+		ctx.Quantize(v, MaxFractionalDigits)
+		if !v.IsFinite() {
+			return nil, fmt.Errorf("Decimal.Value: rounding failed: %w", v.Context.Conditions)
+		}
+		if err := checkIntegral(v); err != nil {
+			return nil, err
+		}
+	}
+	if v.Scale() > MaxFractionalDigits {
+		return nil, &LengthError{Part: "fractional", N: v.Scale(), max: MaxFractionalDigits}
 	}
 	return v.String(), nil
 }
 
-// Scan implements sql.Scanner.
-func (d *Decimal) Scan(val interface{}) error {
-	if d.V == nil {
-		d.V = new(decimal.Big)
+func checkIntegral(v *decimal.Big) error {
+	if v.Scale() < v.Precision()-MaxIntegralDigits {
+		n := v.Precision() - v.Scale()
+		if n < 0 { // The length itself overflows int.
+			n = int(^uint(0) >> 1)
+		}
+		return &LengthError{Part: "integral", N: n, max: MaxIntegralDigits}
 	}
+	return nil
+}
+
+// Scan implements sql.Scanner. SQL NULL and invalid decimal syntax return
+// errors and leave the destination unchanged.
+func (d *Decimal) Scan(val interface{}) error {
+	// ConversionSyntax is sticky, so check a fresh value before updating d.V.
+	var v decimal.Big
 	switch t := val.(type) {
 	case string:
-		if _, ok := d.V.SetString(t); !ok {
-			if err := d.V.Context.Err(); err != nil {
-				return err
-			}
+		if _, ok := v.SetString(t); !ok {
 			return fmt.Errorf("Decimal.Scan: invalid syntax: %q", t)
 		}
-		return nil
 	case []byte:
-		return d.V.UnmarshalText(t)
+		if err := v.UnmarshalText(t); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("Decimal.Scan: unknown value: %#v", val)
 	}
+	if v.Context.Conditions != 0 {
+		return fmt.Errorf("Decimal.Scan: %w", v.Context.Conditions)
+	}
+	if d.V == nil {
+		d.V = &v
+	} else {
+		d.V.Copy(&v)
+	}
+	return nil
 }
