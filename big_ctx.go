@@ -2012,23 +2012,81 @@ func (c Context) Pow(z, x, y *Big) *Big {
 		return z.SetUint64(0).SetSignbit(neg)
 	}
 
-	if y.Cmp(ptFive.get()) == 0 {
-		// x ** 0.5 = sqrt(x)
-		return c.Sqrt(z, x)
+	if integral {
+		old := z.Context.Conditions
+		c.powInt(z, x, y)
+		// The finite, nonzero power may already have overflowed or
+		// underflowed in the wider half-even working context. Restore
+		// the endpoint chosen by the caller's rounding mode.
+		if z.IsInf(0) && c.precision() != UnlimitedPrecision {
+			if !c.RoundingMode.needsInc(false, 1, !z.Signbit()) {
+				sign := 1
+				if z.Signbit() {
+					sign = -1
+				}
+				maxfor(&z.unscaled, c.precision(), sign)
+				return z.SetBigMantScale(&z.unscaled, -c.etop())
+			}
+		} else if z.IsFinite() && z.isZero() {
+			z.Context.Conditions = old | Subnormal | Underflow | Inexact | Rounded
+			if c.RoundingMode.needsInc(false, -1, !z.Signbit()) {
+				return z.setTriple(1, z.form, c.etiny())
+			}
+			z.Context.Conditions |= Clamped
+			return z.setZero(z.form, c.etiny())
+		}
+		return c.finish(z)
 	}
 
-	if integral {
-		c.powInt(z, x, y)
-	} else {
-		c.powDec(z, x, y)
+	// Infinite exponents have exact limiting values except at one.
+	cmp := x.Cmp(one.get())
+	if y.IsInf(0) && cmp != 0 {
+		if (cmp > 0) != y.Signbit() {
+			return z.SetInf(false)
+		}
+		return z.SetUint64(0)
 	}
-	return c.finish(z)
+
+	prec := c.precision()
+	switch {
+	case cmp == 0:
+		z.SetUint64(1)
+	case y.Cmp(ptFive.get()) == 0:
+		// Sqrt uses half-even. For other modes keep enough digits
+		// to distinguish a midpoint by squaring it at the input scale.
+		if c.RoundingMode == ToNearestEven || prec == UnlimitedPrecision {
+			c.Sqrt(z, x)
+		} else {
+			work := Context{Precision: min(MaxPrecision, max(x.Precision(), 2*prec)+3)}
+			work.Sqrt(z, x)
+			c.finish(z)
+		}
+	default:
+		c.powDec(z, x, y)
+		c.finish(z)
+	}
+
+	// Unlike square root, a non-integral power has full precision
+	// and signals Inexact and Rounded even for a perfect square.
+	if prec != UnlimitedPrecision && z.IsFinite() && !z.isZero() {
+		z.Context.Conditions |= Inexact | Rounded
+		if z.adjusted() < c.emin() {
+			z.Context.Conditions |= Subnormal | Underflow
+		}
+		if n := min(prec-z.Precision(), z.exp-c.etiny()); n > 0 {
+			c.shiftl(z, uint64(n))
+			z.exp -= n
+		}
+	}
+	return z
 }
 
 // powInt sets z = x**y for the integer y.
 func (c Context) powInt(z, x, y *Big) *Big {
 	ctx := Context{
-		Precision: c.precision() + y.Precision() - y.Scale() + 2,
+		// Repeated squaring amplifies early rounding errors by up
+		// to the exponent. Keep its digit count plus guard digits.
+		Precision: min(UnlimitedPrecision, c.precision()+y.Precision()-y.Scale()+8),
 	}
 
 	if yy, ok := y.Uint64(); ok {
@@ -2037,7 +2095,9 @@ func (c Context) powInt(z, x, y *Big) *Big {
 
 	x0 := getDec(ctx)
 	if y.Signbit() {
-		ctx.Precision++
+		if ctx.Precision < UnlimitedPrecision {
+			ctx.Precision++
+		}
 		ctx.Quo(x0, one.get(), x)
 	} else {
 		x0.Copy(x)
@@ -2050,7 +2110,6 @@ func (c Context) powInt(z, x, y *Big) *Big {
 		if y0.Bit(0) != 0 {
 			ctx.Mul(z, z, x0)
 			if !z.IsFinite() || z.isZero() {
-				z.Context.Conditions |= x0.Context.Conditions
 				break
 			}
 		}
@@ -2065,6 +2124,7 @@ func (c Context) powInt(z, x, y *Big) *Big {
 			return z.SetNaN(false)
 		}
 	}
+	z.Context.Conditions |= x0.Context.Conditions
 	putDec(x0)
 	return z
 }
@@ -2072,13 +2132,13 @@ func (c Context) powInt(z, x, y *Big) *Big {
 // powUint64 sets z = x**y.
 func (c Context) powUint64(z, x *Big, y uint64) *Big {
 	x0 := getDec(c).Copy(x)
+	x0.Context.Conditions = 0
 
 	z.SetUint64(1)
 	for y != 0 {
 		if y&1 != 0 {
 			c.Mul(z, z, x0)
 			if !z.IsFinite() || z.isZero() {
-				z.Context.Conditions |= x0.Context.Conditions
 				break
 			}
 		}
@@ -2093,6 +2153,7 @@ func (c Context) powUint64(z, x *Big, y uint64) *Big {
 			return z.SetNaN(false)
 		}
 	}
+	z.Context.Conditions |= x0.Context.Conditions
 	putDec(x0)
 	return z
 }
@@ -2109,7 +2170,10 @@ func (c Context) powDec(z, x, y *Big) *Big {
 		defer putDec(x)
 	}
 
+	// Intermediate logarithms and products may lie outside the
+	// final exponent range even when the power is close to one.
 	work := c
+	work.MinScale, work.MaxScale = 0, 0
 	work.Precision = max(x.Precision(), c.precision()) + 4 + 19
 	work.Exp(z, work.Mul(z, y, work.Log(z, x)))
 	if neg && z.IsFinite() {
