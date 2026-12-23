@@ -2483,6 +2483,15 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	// and then to Etiny can turn a non-tie into a tie.
 	exp := max(adj-prec+1, c.etiny())
 	shift := ideal - exp
+	// A terminating ratio of nonzero uint64 coefficients needs at
+	// most 63 decimal places. Avoid padding it to the full precision
+	// only to remove the same zeros after division.
+	if xb == nil && shift > 63 {
+		if n, ok := terminatingScale(x.compact, y.compact); ok {
+			shift = n
+			exp = ideal - n
+		}
+	}
 	z.exp = exp
 	var exact bool
 	if xb == nil {
