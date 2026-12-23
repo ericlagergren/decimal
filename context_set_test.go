@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"fmt"
 	"math"
 	"math/big"
 	"testing"
@@ -84,4 +85,19 @@ func TestContextSetBoundaries(t *testing.T) {
 		}
 	}()
 	c.SetFloat64(z, math.NaN())
+}
+
+func ExampleContext_SetMantScale() {
+	c := Context{Precision: 3, RoundingMode: ToPositiveInf}
+	z := WithPrecision(8)
+	z.SetMantScale(12345, 4)
+	fmt.Println(z)
+
+	c.SetMantScale(z, 12345, 4)
+	fmt.Println(z, z.Context.Precision)
+	fmt.Println(z.Context.Conditions&Inexact != 0)
+	// Output:
+	// 1.2345
+	// 1.24 8
+	// true
 }

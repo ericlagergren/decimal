@@ -17,8 +17,10 @@ const (
 	DefaultPrecision   = 16               // default precision for literals.
 )
 
-// Context is a per-decimal contextual object that governs
-// specific operations.
+// Context specifies precision, exponent limits and rounding for decimal
+// operations. Its zero value uses DefaultPrecision and ToNearestEven.
+// A method called on c uses c for that operation and records conditions
+// on the destination Big. It does not replace the destination's context.
 type Context struct {
 	// MaxScale overrides the MaxScale constant so long as it's
 	// in the range (0, MaxScale].
@@ -47,8 +49,8 @@ type Context struct {
 	// result in an error.
 	Traps Condition
 
-	// Conditions are a set of the most recent exceptional
-	// conditions to occur during an operation.
+	// Conditions records exceptional conditions raised on the destination.
+	// Clear it before an operation to inspect only that operation's flags.
 	Conditions Condition
 
 	// RoundingMode determines how a decimal is rounded.
