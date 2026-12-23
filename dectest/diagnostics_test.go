@@ -7,63 +7,49 @@ import (
 	. "github.com/ericlagergren/decimal"
 )
 
-func TestGeneratedDiagnostics(t *testing.T) {
-	const input = `precision: 3
-rounding: half_even
-maxexponent: 99
-minexponent: -99
-addx001 add Inf -Inf -> NaN Invalid_operation
-divx002 divide -0 0.0 -> NaN Division_undefined
-dvix003 divideint 1000 1 -> NaN Division_impossible
-remx004 remainder 2 0 -> NaN Invalid_operation
-fmax005 fma -Inf 0 NaN -> NaN Invalid_operation
-addx006 add -sNaN3 1 -> -NaN3 Invalid_operation
-addx007 add sNaN3 1 -> NaN Invalid_operation
-addx008 add Inf -Inf -> NaN4 Invalid_operation
-mulx009 multiply 0 Inf -> NaN
-divx010 divide 0 0 -> NaN Invalid_operation
-`
-	for _, allow := range []bool{false, true} {
-		var failed []string
-		totals, err := runCases(strings.NewReader(input), false, allow, func(c *Case, err error) {
-			failed = append(failed, c.ID)
-		})
-		want := "addx007,addx008,mulx009,divx010"
-		if !allow {
-			want = "addx001,divx002,dvix003,remx004,fmax005," + want
+func TestDivisionUndefinedConditions(t *testing.T) {
+	ctx := Context{Precision: 3}
+	for _, op := range []Op{OpDivide, OpDivideInt, OpRemainder} {
+		c := Case{Op: op, Conditions: DivisionUndefined}
+		got := binary[op](ctx, WithContext(ctx), New(0, 2), New(0, 0))
+		if !got.IsNaN(1) || got.Signbit() || got.Context.Conditions != DivisionUndefined|InvalidOperation {
+			t.Fatalf("%v: got %s (%v)", op, got, got.Context.Conditions)
 		}
-		if err != nil || totals.checked != 10 || totals.skipped != 0 || totals.diagnostics != 5 ||
-			totals.failed != len(failed) || strings.Join(failed, ",") != want {
-			t.Fatalf("allow=%t: totals=%+v failed=%v err=%v", allow, totals, failed, err)
+		want := new(Big).Copy(got)
+		want.Context.Conditions = resultConditions(&c)
+		if !equal(got, want) || c.Conditions != DivisionUndefined {
+			t.Errorf("%v: flags %v, mapped %v, fixture %v", op, got.Context.Conditions, want.Context.Conditions, c.Conditions)
+		}
+		for _, bad := range []Condition{DivisionUndefined, InvalidOperation, InvalidOperation | DivisionUndefined | Inexact} {
+			got.Context.Conditions = bad
+			if equal(got, want) {
+				t.Errorf("%v: accepted %v", op, bad)
+			}
+		}
+		c.Conditions = InvalidOperation
+		if resultConditions(&c) != InvalidOperation {
+			t.Errorf("%v: changed an ordinary invalid operation", op)
 		}
 	}
 }
 
-func TestDiagnosticBoundaries(t *testing.T) {
-	for _, tc := range []struct {
-		op              Op
-		inputs          []Data
-		got, want       string
-		flags, expected Condition
-		match           bool
-	}{
-		{OpAdd, []Data{"Inf", "-Inf"}, "NaN3", "NaN", InvalidOperation, InvalidOperation, true},
-		{OpAdd, []Data{"Inf", "-Inf"}, "NaN20", "NaN", InvalidOperation, InvalidOperation, false},
-		{OpAdd, []Data{"Inf", "-Inf"}, "-NaN3", "NaN", InvalidOperation, InvalidOperation, false},
-		{OpAdd, []Data{"Inf", "-Inf"}, "sNaN3", "NaN", InvalidOperation, InvalidOperation, false},
-		{OpAdd, []Data{"Inf", "-Inf"}, "NaN3", "-NaN", InvalidOperation, InvalidOperation, false},
-		{OpAdd, []Data{"Inf", "-Inf"}, "NaN3", "sNaN", InvalidOperation, InvalidOperation, false},
-		{OpFMA, []Data{"2", "3", "sNaN20"}, "NaN20", "NaN", InvalidOperation, InvalidOperation, false},
-		{OpDivide, []Data{"0", "0"}, "NaN29", "NaN", DivisionUndefined, DivisionUndefined, false},
-		{OpDivide, []Data{"0", "0"}, "NaN29", "NaN", DivisionUndefined | InvalidOperation | Inexact, DivisionUndefined, false},
-		{OpToSci, []Data{"1..2"}, "NaN1", "NaN", ConversionSyntax, ConversionSyntax, false},
-	} {
-		got, _ := new(Big).SetString(tc.got)
-		want, _ := new(Big).SetString(tc.want)
-		got.Context.Conditions, want.Context.Conditions = tc.flags, tc.expected
-		c := &Case{Op: tc.op, Inputs: tc.inputs, Output: Data(tc.want), Conditions: tc.expected}
-		if generatedDiagnostic(c, got, want) != tc.match {
-			t.Errorf("%+v", tc)
-		}
+func TestStrictDiagnosticMismatches(t *testing.T) {
+	// Wrong results must fail even if the payload is a known operation code.
+	const input = `precision: 3
+rounding: half_even
+addx001 add -sNaN3 1 -> -NaN3 Invalid_operation
+addx002 add sNaN3 1 -> NaN Invalid_operation
+addx003 add Inf -Inf -> NaN4 Invalid_operation
+mulx004 multiply 0 Inf -> NaN
+divx005 divide 0 0 -> NaN Invalid_operation
+mulx006 multiply NaN20 2 -> NaN
+`
+	var failed []string
+	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) {
+		failed = append(failed, c.ID)
+	})
+	if err != nil || totals.checked != 6 || totals.failed != 5 || totals.skipped != 0 ||
+		strings.Join(failed, ",") != "addx002,addx003,mulx004,divx005,mulx006" {
+		t.Fatalf("totals=%+v failed=%v err=%v", totals, failed, err)
 	}
 }
