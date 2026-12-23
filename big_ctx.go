@@ -1179,18 +1179,20 @@ func (c Context) FMA(z, x, y, u *Big) *Big {
 	if z.invalidContext(c) {
 		return z
 	}
-	// Create a temporary receiver if z == u so we handle the
-	// z.FMA(x, y, z) without clobbering z partway through.
-	z0 := z
+	// Only a condition raised by this product can suppress the addition.
+	// Use a temporary when z is also the addend.
+	old := z.Context.Conditions
+	product := z
 	if z == u {
-		z0 = WithContext(c)
+		product = WithContext(z.Context)
 	}
-	c.mul(z0, x, y)
-	if z0.Context.Conditions&InvalidOperation != 0 {
-		return z.setShared(z0)
+	product.Context.Conditions = 0
+	c.mul(product, x, y)
+	if product.Context.Conditions&InvalidOperation == 0 {
+		c.Add(product, product, u)
 	}
-	c.Add(z0, z0, u)
-	return z.setShared(z0)
+	z.Context.Conditions = old | product.Context.Conditions
+	return z.setShared(product)
 }
 
 // Hypot sets z to Sqrt(p*p + q*q) and returns z.
