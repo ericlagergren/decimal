@@ -104,17 +104,17 @@ func alias(z, x *big.Int) *big.Int {
 func (z *Big) invalidContext(c Context) bool {
 	switch {
 	case c.Precision < 0:
-		z.setNaN(InvalidContext, qnan, invctxpltz)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpltz)
 	case c.Precision > UnlimitedPrecision:
-		z.setNaN(InvalidContext, qnan, invctxpgtu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpgtu)
 	case c.RoundingMode >= unnecessary:
-		z.setNaN(InvalidContext, qnan, invctxrmode)
-	case c.OperatingMode > Go:
-		z.setNaN(InvalidContext, qnan, invctxomode)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxrmode)
+	case c.OperatingMode > GDAWithDiagnostics:
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxomode)
 	case c.MaxScale > MaxScale:
-		z.setNaN(InvalidContext, qnan, invctxsgtu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsgtu)
 	case c.MinScale < MinScale:
-		z.setNaN(InvalidContext, qnan, invctxsltu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsltu)
 	default:
 		return false
 	}

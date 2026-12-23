@@ -17,12 +17,11 @@ func (c Context) trig(z, x *Big, fn trigFunc) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) || z.checkNaNs(x, x, sin) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 	if x.IsInf(0) {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 	if x.isZero() {
 		if fn == trigCos {
@@ -37,7 +36,7 @@ func (c Context) trig(z, x *Big, fn trigFunc) *Big {
 	// supplied or requested that many significant digits.
 	digits := max(x.Precision(), c.precision())
 	if x.exp > max(8192, digits) {
-		return z.setNaN(InvalidOperation|InsufficientStorage, qnan, 0)
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
 	}
 
 	// If the cubic correction lies beyond both the input and output
@@ -102,7 +101,7 @@ func (c Context) trig(z, x *Big, fn trigFunc) *Big {
 			sum.CopyNeg(&sum)
 		}
 		if !sum.IsFinite() {
-			return z.setNaN(InvalidOperation, qnan, sin)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, sin)
 		}
 		delta := New(1, p-3-sum.adjusted())
 		c.finishAngle(ctx.Sub(&lo, &sum, delta))
@@ -112,7 +111,7 @@ func (c Context) trig(z, x *Big, fn trigFunc) *Big {
 			return z.Copy(&lo)
 		}
 	}
-	return z.setNaN(InvalidOperation|InsufficientStorage, qnan, sin)
+	return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, sin)
 }
 
 // reduceAngle writes r = x - n*pi/2 with |r| <= 1.4 and returns n mod 4.
