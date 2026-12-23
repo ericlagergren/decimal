@@ -27,7 +27,7 @@ func TestClampCoverage(t *testing.T) {
 	} {
 		c := &Case{Op: OpAdd, Clamp: true, MaxScale: 5, MinScale: -5, Prec: 3,
 			Inputs: []Data{Data(tc.x), Data(tc.y)}, Output: Data(tc.want), Conditions: tc.flags}
-		if reason := skipReason(c, false); (reason == "") != tc.check {
+		if reason := skipReason(c); (reason == "") != tc.check {
 			t.Errorf("%v: skip reason %q", c, reason)
 		} else if tc.check {
 			if err := evaluate(c); err != nil {

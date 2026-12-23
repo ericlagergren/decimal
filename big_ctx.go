@@ -1710,9 +1710,9 @@ func (c Context) mul(z, x, y *Big) *Big {
 		return z
 	}
 
-	if (x.IsInf(0) && !y.isZero()) ||
-		(y.IsInf(0) && !x.isZero()) ||
-		(y.IsInf(0) && x.IsInf(0)) {
+	// At least one operand is infinite. Only finite operands can be
+	// tested for zero, even when both operands alias the destination.
+	if !(x.IsFinite() && x.isZero() || y.IsFinite() && y.isZero()) {
 		// ±Inf * y
 		// x * ±Inf
 		// ±Inf * ±Inf
@@ -1973,6 +1973,14 @@ func (c Context) Pow(z, x, y *Big) *Big {
 	}
 
 	if integral {
+		// An unscaled ±1 needs only the parity of y. A positive
+		// exponent makes y even, however many digits it represents.
+		// Keep scaled bases such as 1.00 on the usual path so that
+		// positive powers retain their preferred exponent.
+		if x.exp == 0 && x.compact == 1 {
+			neg := x.Signbit() && y.exp <= 0 && y.Int(nil).Bit(0) != 0
+			return z.SetUint64(1).SetSignbit(neg)
+		}
 		old := z.Context.Conditions
 		c.powInt(z, x, y)
 		// The finite, nonzero power may already have overflowed or
@@ -2627,7 +2635,12 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
+	// Either input may alias z. Capture the signal before quieting it.
+	signaling := x.IsNaN(-1) || y.IsNaN(-1)
 	if c.checkNaNs(z, x, y) {
+		if signaling {
+			r.Context.Conditions |= InvalidOperation
+		}
 		return z, r.Copy(z)
 	}
 
@@ -2635,6 +2648,7 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
 			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
+			r.Context.Conditions |= InvalidOperation
 			return z, r.Copy(z)
 		}
 		// ±Inf / y
@@ -3145,10 +3159,24 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 // SetString sets z to the value of s, returning z and a bool
 // indicating success.
 //
-// See Big.SetString for valid formats.
+// See Big.SetString for valid formats. In GDA mode a NaN literal
+// must use NaN or sNaN and its payload, excluding leading zeros,
+// must fit the context precision. Otherwise ConversionSyntax is set.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
 	if _, ok := z.SetString(s); !ok {
 		return nil, false
+	}
+	if c.OperatingMode == GDA && z.IsNaN(0) {
+		// Big.SetString also accepts the extended qNaN spelling.
+		if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+			s = s[1:]
+		}
+		explicitQuiet := len(s) > 0 && (s[0] == 'q' || s[0] == 'Q')
+		limit, fits := arith.Pow10(uint64(c.precision()))
+		if explicitQuiet || (fits && uint64(z.Payload()) >= limit) {
+			z.SetNaN(false)
+			z.Context.Conditions |= ConversionSyntax
+		}
 	}
 	return c.finish(z), true
 }

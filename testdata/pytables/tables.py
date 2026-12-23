@@ -182,6 +182,62 @@ def transcendental(method):
     return method()
 
 
+def positive_integer_power(x, n, native):
+    """Check an inexact normal power using monotone multiplication."""
+    endpoints = []
+    for mode in (ROUND_FLOOR, ROUND_CEILING):
+        with localcontext() as work:
+            work.prec += len(str(n)) + 16
+            work.rounding = mode
+            work.clear_flags()
+            acc, base, k = Decimal(1), x, n
+            while k:
+                if k & 1:
+                    acc *= base
+                k >>= 1
+                if k:
+                    base *= base
+            if work.flags[Overflow] or work.flags[Underflow]:
+                return native
+        # Round both bounds in the target mode without setting its flags.
+        endpoints.append(getcontext().copy().plus(acc))
+    lo, hi = endpoints
+    if lo.is_normal() and lo.as_tuple() == hi.as_tuple():
+        return lo
+    return native
+
+
+def power_reference(x, y):
+    target = getcontext()
+    if os.environ.get("DECIMAL_DIRECTED_REFERENCE") != "1" or target.rounding not in (
+            ROUND_UP, ROUND_CEILING, ROUND_FLOOR, ROUND_DOWN):
+        return target.power(x, y)
+
+    # Some decimal implementations return a clamped zero for extreme
+    # powers even when rounding away from zero. A finite nonzero base
+    # raised to a finite exponent cannot have an exact zero result.
+    with localcontext() as work:
+        work.clear_flags()
+        value = work.power(x, y)
+    if (value.is_zero() and work.flags[Underflow] and x.is_finite()
+            and not x.is_zero() and y.is_finite()):
+        # Recreate the directed endpoint and flags in the target context.
+        # Dividing a signed minimum subnormal by ten also handles the
+        # direction toward zero, which must keep Clamped.
+        tiny = Decimal((int(value.is_signed()), (1,), target.Etiny()))
+        return target.divide(tiny, Decimal(10))
+    # Avoid converting a huge exponent to an integer just to check a
+    # reference value. A bounded exponent takes at most 64 squarings.
+    if (work.flags[Inexact] and not work.flags[Overflow] and value.is_normal()
+            and x.is_finite() and x > 0 and y.is_finite()
+            and 0 < y < 2**64 and y == y.to_integral_value()):
+        value = positive_integer_power(x, int(y), value)
+    for flag, raised in work.flags.items():
+        if raised:
+            target.flags[flag] = True
+    return value
+
+
 def perform_op(op):
     r = None
     x = None
@@ -228,7 +284,7 @@ def perform_op(op):
         shrinkctx()
         x = rand_dec(nbits=64)
         y = rand_dec(nbits=64)
-        r = getcontext().power(x, y)
+        r = power_reference(x, y)
     elif op == "shift":
         x = rand_dec()
         y = Decimal(random.randint(-getcontext().prec, getcontext().prec))
