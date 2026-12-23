@@ -123,7 +123,8 @@ func (c Context) add(z, x *Big, xform form, y *Big, yform form) form {
 //
 // tryTinyAdd reports whether the "tiny" addition was performed.
 func (c Context) tryTinyAdd(z *Big, X *Big, Xsign form, Y *Big, Ysign form) (form, bool) {
-	if X.isZero() {
+	// Replacing Y by a sticky digit requires a final precision rounding.
+	if c.OperatingMode == Go || X.isZero() {
 		return 0, false
 	}
 
