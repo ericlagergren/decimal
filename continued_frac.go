@@ -87,7 +87,12 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 		ctx = c.Context()
 	}
 
-	for g.Next() && p.IsFinite() {
+	// A finite fraction may consist of B0 alone. Delay writing z until
+	// the generator has had a chance to read its input for the next term.
+	if !g.Next() {
+		return z.Copy(a)
+	}
+	for p.IsFinite() {
 		t = g.Term()
 
 		z.Copy(a)
@@ -103,6 +108,9 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 			break
 		}
 		p.Copy(z)
+		if !g.Next() {
+			break
+		}
 	}
 	return z
 }
