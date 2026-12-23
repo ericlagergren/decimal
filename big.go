@@ -213,6 +213,10 @@ func (z *Big) CheckNaNs(x, y *Big) bool {
 // It sets z to the resulting quiet NaN and records any conditions.
 // The second operand may be nil. In Go mode a NaN raises ErrNaN.
 func (c Context) CheckNaNs(z, x, y *Big) bool {
+	if x == nil {
+		c.invalidOperand(z)
+		return true
+	}
 	return z.invalidContext(c) || c.checkNaNs(z, x, y)
 }
 
