@@ -20,8 +20,7 @@ func Test(t *testing.T, file string) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	exhaustive := !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1"
-	totals, err := run(f, exhaustive, func(c *Case, err error) {
+	totals, err := run(f, testing.Verbose(), func(c *Case, err error) {
 		t.Errorf("%s: %v", c.ShortString(60), err)
 	})
 	t.Logf("decTest checked=%d failed=%d skipped=%d reasons=%v", totals.checked, totals.failed, totals.skipped, totals.reasons)
@@ -38,12 +37,12 @@ type counts struct {
 	reasons                  map[string]int
 }
 
-func run(r io.Reader, exhaustive bool, report func(*Case, error)) (counts, error) {
+func run(r io.Reader, verbose bool, report func(*Case, error)) (counts, error) {
 	totals := counts{reasons: make(map[string]int)}
 	s := NewScanner(r)
 	for s.Scan() {
 		c := s.Case()
-		reason := skipReason(c, exhaustive)
+		reason := skipReason(c)
 		// Context interprets zero as the package default for each limit,
 		// so it cannot enforce an explicit Emin or Emax of zero.
 		if reason == "" && (s.zeroMin || s.zeroMax) {
@@ -58,7 +57,7 @@ func run(r io.Reader, exhaustive bool, report func(*Case, error)) (counts, error
 		if err := evaluate(c); err != nil {
 			totals.failed++
 			// Limit diagnostics per file without limiting coverage.
-			if totals.failed <= 10 || testing.Verbose() {
+			if totals.failed <= 10 || verbose {
 				report(c, err)
 			}
 		}
@@ -91,6 +90,7 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 	OpLog10:      Context.Log10,
 	OpLn:         Context.Log,
 	OpMinus:      Context.Neg,
+	OpPlus:       Context.Plus,
 	OpNextMinus:  Context.NextMinus,
 	OpNextPlus:   Context.NextPlus,
 	OpSquareRoot: Context.Sqrt,
@@ -101,24 +101,18 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpCopySign: func(_ Context, z, x, y *Big) *Big {
 		return z.CopySign(x, y)
 	},
-	OpDivide:    Context.Quo,
-	OpDivideInt: Context.QuoInt,
-	OpMax: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, Max(x, y))
-	},
-	OpMaxMag: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, MaxAbs(x, y))
-	},
-	OpMin: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, Min(x, y))
-	},
-	OpMinMag: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, MinAbs(x, y))
-	},
-	OpMultiply:  Context.Mul,
-	OpPower:     Context.Pow,
-	OpRemainder: Context.Rem,
-	OpSubtract:  Context.Sub,
+	OpDivide:     Context.Quo,
+	OpDivideInt:  Context.QuoInt,
+	OpCompare:    Context.Compare,
+	OpCompareSig: Context.CompareSignal,
+	OpMax:        Context.Max,
+	OpMaxMag:     Context.MaxAbs,
+	OpMin:        Context.Min,
+	OpMinMag:     Context.MinAbs,
+	OpMultiply:   Context.Mul,
+	OpPower:      Context.Pow,
+	OpRemainder:  Context.Rem,
+	OpSubtract:   Context.Sub,
 }
 
 var ternary = map[Op]func(ctx Context, z, x, y, u *Big) *Big{
@@ -129,7 +123,7 @@ func arity(op Op) int {
 	switch op {
 	case OpClass, OpToSci:
 		return 1
-	case OpCompare, OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
+	case OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
 		return 2
 	}
 	switch {
@@ -149,7 +143,7 @@ func arity(op Op) int {
 // that boundary and every case expecting Clamped out of this subset.
 func unclampedArithmetic(c *Case) bool {
 	switch c.Op {
-	case OpAbs, OpAdd, OpSubtract, OpMinus, OpMultiply, OpDivide, OpDivideInt,
+	case OpAbs, OpAdd, OpSubtract, OpMinus, OpPlus, OpMultiply, OpDivide, OpDivideInt,
 		OpRemainder, OpFMA, OpSquareRoot, OpQuantize, OpReduce, OpMax, OpMin,
 		OpMaxMag, OpMinMag, OpCopy, OpCopyAbs, OpCopyNegate, OpCopySign,
 		OpNextMinus, OpNextPlus, OpToIntegral, OpToIntegralX:
@@ -175,12 +169,9 @@ func unclampedArithmetic(c *Case) bool {
 	return fits(c.Output, top-1)
 }
 
-func skipReason(c *Case, exhaustive bool) string {
+func skipReason(c *Case) string {
 	if _, ok := skip[c.ID]; ok {
 		return "excluded ID"
-	}
-	if _, ok := longRunning[c.ID]; ok && !exhaustive {
-		return "exhaustive"
 	}
 	if c.Mode == round05up {
 		return "05up"
@@ -191,11 +182,10 @@ func skipReason(c *Case, exhaustive bool) string {
 	if arity(c.Op) == 0 {
 		return c.Op.String()
 	}
-	// Classification and representation comparisons do not produce a
-	// decimal result and cannot be affected by exponent clamping.
+	// Classification and comparison results need no exponent clamping.
 	if c.Clamp {
 		switch c.Op {
-		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
+		case OpClass, OpCompare, OpCompareSig, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
 		default:
 			if !unclampedArithmetic(c) {
 				return "clamp"
@@ -209,13 +199,6 @@ func skipReason(c *Case, exhaustive bool) string {
 	}
 	if strings.HasPrefix(string(c.Output), "#") || c.Output == NoData {
 		return "encoded or absent result"
-	}
-	if c.Op == OpCompare {
-		for _, operand := range c.Inputs {
-			if nan, _ := operand.IsNaN(); nan {
-				return "Cmp has no NaN result"
-			}
-		}
 	}
 	if c.Op == OpQuantize && len(c.Inputs) == 2 {
 		// Quantize accepts an integer scale, not a decimal operand.
@@ -264,9 +247,7 @@ func evaluate(c *Case) error {
 	default:
 		switch c.Op {
 		case OpClass:
-			return checkText(c, x.Class(), x.Context.Conditions)
-		case OpCompare:
-			return checkText(c, strconv.Itoa(x.Cmp(y)), x.Context.Conditions)
+			return checkText(c, ctx.Class(x), x.Context.Conditions)
 		case OpCompareTotal:
 			return checkText(c, strconv.Itoa(x.CmpTotal(y)), x.Context.Conditions)
 		case OpCompareTotMag:
@@ -285,7 +266,7 @@ func evaluate(c *Case) error {
 	if _, ok := want.SetString(string(c.Output)); !ok || want.Context.Conditions != 0 {
 		return fmt.Errorf("invalid expected decimal %q", c.Output)
 	}
-	want.Context.Conditions = c.Conditions
+	want.Context.Conditions = resultConditions(c)
 	if !equal(z, want) {
 		return fmt.Errorf("got %s (%v), want %s (%v)", z, z.Context.Conditions, want, want.Context.Conditions)
 	}

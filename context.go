@@ -47,8 +47,8 @@ type Context struct {
 	// result in an error.
 	Traps Condition
 
-	// Conditions are a set of the most recent exceptional
-	// conditions to occur during an operation.
+	// Conditions records exceptional conditions until explicitly cleared.
+	// Err also considers the signal associated with each condition.
 	Conditions Condition
 
 	// RoundingMode determines how a decimal is rounded.
@@ -87,13 +87,21 @@ func (c Context) emin() int {
 	return MinScale
 }
 
-// Err returns non-nil if there are any trapped exceptional
-// conditions.
+// Err returns the trapped conditions, or nil if none are trapped.
+// In GDA mode an InvalidOperation trap also matches ConversionSyntax,
+// DivisionImpossible, DivisionUndefined and InvalidContext. The specific
+// conditions can be trapped independently. Err leaves Conditions intact.
 func (c Context) Err() error {
 	if c.OperatingMode == Go {
 		return nil
 	}
-	if m := c.Conditions & c.Traps; m != 0 {
+	// GDA groups several conditions under the invalid-operation signal.
+	// Preserve their individual bits for callers inspecting Conditions.
+	flags := c.Conditions
+	if flags&(ConversionSyntax|DivisionImpossible|DivisionUndefined|InvalidContext) != 0 {
+		flags |= InvalidOperation
+	}
+	if m := flags & c.Traps; m != 0 {
 		return m
 	}
 	return nil
