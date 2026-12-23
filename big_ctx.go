@@ -3129,12 +3129,63 @@ func (c Context) sqrt3(z *Big) *Big {
 //
 // The result might be rounded, even if z == x.
 func (c Context) Set(z, x *Big) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
 	return c.finish(z.Copy(x))
 }
 
-// SetRat sets z to to the possibly rounded value of x and
+// SetBigMantScale sets z to value × 10**(-scale), then applies c as in Set.
+// Use Big.SetBigMantScale for an exact conversion.
+func (c Context) SetBigMantScale(z *Big, value *big.Int, scale int) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(z.SetBigMantScale(value, scale))
+}
+
+// SetFloat sets z to the exact value of x, then applies c as in Set.
+// Use Big.SetFloat for an exact conversion.
+func (c Context) SetFloat(z *Big, x *big.Float) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(c.OperatingMode.setFloat(z, x))
+}
+
+// SetFloat64 sets z to the exact binary value of x, then applies c as in Set.
+// Use Big.SetFloat64 for an exact conversion.
+func (c Context) SetFloat64(z *Big, x float64) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(c.OperatingMode.setFloat64(z, x))
+}
+
+// SetMantScale sets z to value × 10**(-scale), then applies c as in Set.
+// Use Big.SetMantScale for an exact conversion.
+func (c Context) SetMantScale(z *Big, value int64, scale int) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(z.SetMantScale(value, scale))
+}
+
+// SetUint64 sets z to x, then applies c as in Set.
+// Use Big.SetUint64 for an exact conversion.
+func (c Context) SetUint64(z *Big, x uint64) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(z.SetUint64(x))
+}
+
+// SetRat sets z to the possibly rounded value of x and
 // returns z.
 func (c Context) SetRat(z *Big, x *big.Rat) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
 	if x.IsInt() {
 		return c.finish(z.SetBigMantScale(x.Num(), 0))
 	}
@@ -3147,8 +3198,13 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 // SetString sets z to the value of s, returning z and a bool
 // indicating success.
 //
-// See Big.SetString for valid formats.
+// See Big.SetString for valid formats. As with Big.SetString, the
+// boolean reports library errors. An invalid context sets InvalidContext
+// and returns a quiet NaN and true in GDA mode.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
+	if z.invalidContext(c) {
+		return z, true
+	}
 	if _, ok := z.SetString(s); !ok {
 		return nil, false
 	}

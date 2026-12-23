@@ -1450,6 +1450,10 @@ func (z *Big) SetBigMantScale(value *big.Int, scale int) *Big {
 
 // SetFloat sets z to exactly x and returns z.
 func (z *Big) SetFloat(x *big.Float) *Big {
+	return z.Context.OperatingMode.setFloat(z, x)
+}
+
+func (mode OperatingMode) setFloat(z *Big, x *big.Float) *Big {
 	if x.IsInf() {
 		if x.Signbit() {
 			z.form = ninf
@@ -1481,7 +1485,7 @@ func (z *Big) SetFloat(x *big.Float) *Big {
 
 	if k > int64(arith.MaxInt) {
 		// The decimal scale cannot be represented on a 32-bit host.
-		return z.setNaN(InsufficientStorage, qnan, 0)
+		return mode.setNaN(z, InsufficientStorage, qnan, 0)
 	}
 
 	// Scaling by 2^k is exact. If the scaled exponent does not fit
@@ -1505,6 +1509,10 @@ func (z *Big) SetFloat(x *big.Float) *Big {
 
 // SetFloat64 sets z to exactly x.
 func (z *Big) SetFloat64(x float64) *Big {
+	return z.Context.OperatingMode.setFloat64(z, x)
+}
+
+func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	if x == 0 {
 		var sign form
 		if math.Signbit(x) {
@@ -1517,7 +1525,7 @@ func (z *Big) SetFloat64(x float64) *Big {
 		if math.Signbit(x) {
 			sign = signbit
 		}
-		return z.setNaN(0, qnan|sign, 0)
+		return mode.setNaN(z, 0, qnan|sign, 0)
 	}
 	if math.IsInf(x, 0) {
 		if math.IsInf(x, 1) {
@@ -1599,10 +1607,14 @@ func (z *Big) SetMantScale(value int64, scale int) *Big {
 // setNaN is an internal NaN-setting method that panics when the
 // OperatingMode is Go.
 func (z *Big) setNaN(c Condition, f form, p Payload) *Big {
+	return z.Context.OperatingMode.setNaN(z, c, f, p)
+}
+
+func (mode OperatingMode) setNaN(z *Big, c Condition, f form, p Payload) *Big {
 	z.form = f
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
-	if z.Context.OperatingMode == Go {
+	if mode == Go {
 		panic(ErrNaN{Msg: z.Context.Conditions.String()})
 	}
 	return z
