@@ -14,7 +14,7 @@ func (c Context) Abs(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if !z.invalidContext(c) && !z.checkNaNs(x, x, absvalue) {
+	if !c.CheckNaNs(z, x, nil) {
 		c.finish(z.copyAbs(x))
 	}
 	return z
@@ -38,7 +38,7 @@ func (c Context) Add(z, x, y *Big) *Big {
 	// NaN + NaN
 	// NaN + y
 	// x + NaN
-	if z.checkNaNs(x, y, addition) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
@@ -46,7 +46,7 @@ func (c Context) Add(z, x, y *Big) *Big {
 		if y.form&inf != 0 && x.form^y.form == signbit {
 			// +Inf + -Inf
 			// -Inf + +Inf
-			return z.setNaN(InvalidOperation, qnan, addinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, addinfinf)
 		}
 		// ±Inf + y
 		// +Inf + +Inf
@@ -321,17 +321,13 @@ func (c Context) Acos(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, acos) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
 	cmp1 := x.CmpAbs(one.get())
 	if cmp1 > 0 {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 
 	if cmp1 == 0 {
@@ -367,17 +363,13 @@ func (c Context) Asin(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, asin) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
 	cmp1 := x.CmpAbs(one.get())
 	if cmp1 > 0 {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 
 	if cmp1 == 0 {
@@ -418,10 +410,7 @@ func (c Context) Atan(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, atan) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -616,10 +605,7 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 		x.validate()
 		y.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(y, x, atan2) {
+	if c.CheckNaNs(z, y, x) {
 		return z
 	}
 
@@ -752,10 +738,7 @@ func (c Context) Exp(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, exp) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -870,7 +853,7 @@ func (c Context) exp(z, x *Big) *Big {
 		// Double the guard budget until the rounding decision is stable.
 		extra := work.Precision - c.Precision + 8
 		if work.Precision > MaxPrecision-extra-t-8 {
-			return z.setNaN(InsufficientStorage|InvalidOperation, qnan, exp)
+			return c.OperatingMode.setNaN(z, InsufficientStorage|InvalidOperation, qnan, exp)
 		}
 		work.Precision += extra
 		z.Context.Conditions = old
@@ -1076,7 +1059,7 @@ func (e *expg) Term() Term {
 // Floor sets z to the greatest integer value less than or equal
 // to x and returns z.
 func (c Context) Floor(z, x *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(x, nil, 0) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 	c.RoundingMode = ToNegativeInf
@@ -1108,7 +1091,7 @@ func (c Context) FMA(z, x, y, u *Big) *Big {
 
 // Hypot sets z to Sqrt(p*p + q*q) and returns z.
 func (c Context) Hypot(z, p, q *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(p, q, 0) {
+	if c.CheckNaNs(z, p, q) {
 		return z
 	}
 	if p.IsInf(0) || q.IsInf(0) {
@@ -1141,7 +1124,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 		// With unlimited precision the analogous test proves that, at
 		// q's exponent, the sum lies strictly between adjacent squares.
 		if prec == UnlimitedPrecision && gap > max(p.Precision(), q.Precision())+1 {
-			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+			return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 		}
 		if gap > max(prec, p.Precision())+1 {
 			tail = true
@@ -1163,7 +1146,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 	target := max(adj-prec+1, c.etiny())
 	if tail {
 		if prec == UnlimitedPrecision {
-			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+			return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 		}
 		if n := exp - target + 1; n > 0 {
 			if sum.Sign() == 0 {
@@ -1231,13 +1214,10 @@ func (c Context) Log(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
-	if z.checkNaNs(x, x, log10) {
-		return z
-	}
-	if logSpecials(z, x) {
+	if c.logSpecials(z, x) {
 		return z
 	}
 	return c.finish(c.log(z, x, false))
@@ -1248,14 +1228,11 @@ func (c Context) Log10(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, log10) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
-	if logSpecials(z, x) {
+	if c.logSpecials(z, x) {
 		return z
 	}
 
@@ -1275,15 +1252,14 @@ func (c Context) Log10(z, x *Big) *Big {
 
 // logSpecials checks for special values (Inf, NaN, 0) for
 // logarithms.
-func logSpecials(z, x *Big) bool {
+func (c Context) logSpecials(z, x *Big) bool {
 	if s := x.Sign(); s <= 0 {
 		if s == 0 {
 			// log 0 = -Inf
 			z.SetInf(true)
 		} else {
 			// log -x is undefined.
-			z.Context.Conditions |= InvalidOperation
-			z.SetNaN(false)
+			c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 		}
 		return true
 	}
@@ -1415,7 +1391,7 @@ func (c Context) logSmall(z, x *Big) int64 {
 			putDec(tmp)
 
 			z.Context.Conditions |= Inexact | Rounded
-			z.SetNaN(false)
+			c.OperatingMode.setNaN(z, 0, qnan, 0)
 			return 0
 		}
 		cmp := v.Cmp(one.get())
@@ -1730,7 +1706,7 @@ func (c Context) mul(z, x, y *Big) *Big {
 	// NaN * NaN
 	// NaN * y
 	// x * NaN
-	if z.checkNaNs(x, y, multiplication) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
@@ -1745,7 +1721,7 @@ func (c Context) mul(z, x, y *Big) *Big {
 
 	// 0 * ±Inf
 	// ±Inf * 0
-	return z.setNaN(InvalidOperation, qnan, mul0inf)
+	return c.OperatingMode.setNaN(z, InvalidOperation, qnan, mul0inf)
 }
 
 // Neg sets z to -x and returns z.
@@ -1757,7 +1733,7 @@ func (c Context) Neg(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if !z.invalidContext(c) && !z.checkNaNs(x, x, negation) {
+	if !c.CheckNaNs(z, x, nil) {
 		xform := x.form // copy in case z == x
 		z.copyAbs(x)
 		if !z.IsFinite() || z.compact != 0 || c.RoundingMode == ToNegativeInf {
@@ -1777,7 +1753,7 @@ func (c Context) NextMinus(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.checkNaNs(x, x, nextminus) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -1807,7 +1783,7 @@ func (c Context) NextPlus(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.checkNaNs(x, x, nextminus) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -1970,22 +1946,20 @@ func (c Context) piChudnovskyBrothers(z *Big) *Big {
 
 // Pow sets z to x**y and returns z.
 func (c Context) Pow(z, x, y *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(x, y, 0) {
+	if c.CheckNaNs(z, x, y) {
 		return z
 	}
 
 	if y.Sign() == 0 {
 		if x.Sign() == 0 {
 			// 0 ** 0 is undefined.
-			z.Context.Conditions |= InvalidOperation
-			return z.SetNaN(false)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 		}
 		return z.SetUint64(1)
 	}
 	integral := y.IsInt()
 	if x.Sign() < 0 && !integral {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 	if x.Sign() == 0 || x.IsInf(0) {
 		// Only odd integer powers preserve a negative sign. A positive
@@ -2115,7 +2089,7 @@ func (c Context) powInt(z, x, y *Big) *Big {
 		if x0.IsNaN(0) {
 			z.Context.Conditions |= x0.Context.Conditions
 			putDec(x0)
-			return z.SetNaN(false)
+			return c.OperatingMode.setNaN(z, 0, qnan, 0)
 		}
 	}
 	z.Context.Conditions |= x0.Context.Conditions
@@ -2144,7 +2118,7 @@ func (c Context) powUint64(z, x *Big, y uint64) *Big {
 		if x0.IsNaN(0) {
 			z.Context.Conditions |= x0.Context.Conditions
 			putDec(x0)
-			return z.SetNaN(false)
+			return c.OperatingMode.setNaN(z, 0, qnan, 0)
 		}
 	}
 	z.Context.Conditions |= x0.Context.Conditions
@@ -2190,14 +2164,14 @@ func (c Context) Quantize(z *Big, n int) *Big {
 	n = -n
 	if z.isSpecial() {
 		if z.form&inf != 0 {
-			return z.setNaN(InvalidOperation, qnan, quantinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantinf)
 		}
-		z.checkNaNs(z, z, quantization)
+		c.checkNaNs(z, z, nil)
 		return z
 	}
 
 	if n > c.emax() || n < c.etiny() {
-		return z.setNaN(InvalidOperation, qnan, quantminmax)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantminmax)
 	}
 
 	if z.isZero() {
@@ -2206,11 +2180,11 @@ func (c Context) Quantize(z *Big, n int) *Big {
 	}
 
 	if z.adjusted() > c.emax() {
-		return z.setNaN(InvalidOperation, qnan, quantminmax)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantminmax)
 	}
 	shift := z.exp - n
 	if z.Precision()+shift > c.precision() {
-		return z.setNaN(InvalidOperation, qnan, quantprec)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantprec)
 	}
 
 	z.exp = n
@@ -2245,11 +2219,11 @@ func (c Context) Quantize(z *Big, n int) *Big {
 		if z.exp != n {
 			if z.adjusted() > c.emax() {
 				z.Context.Conditions = prev
-				return z.setNaN(InvalidOperation, qnan, quantminmax)
+				return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantminmax)
 			}
 			if z.Precision() >= c.precision() {
 				z.Context.Conditions = prev
-				return z.setNaN(InvalidOperation, qnan, quantprec)
+				return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantprec)
 			}
 			c.shiftl(z, 1)
 			z.exp = n
@@ -2277,14 +2251,14 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		// NaN / NaN
 		// NaN / y
 		// x / NaN
-		if z.checkNaNs(x, y, division) {
+		if c.checkNaNs(z, x, y) {
 			return z
 		}
 
 		if x.form&inf != 0 {
 			if y.form&inf != 0 {
 				// ±Inf / ±Inf
-				return z.setNaN(InvalidOperation, qnan, quoinfinf)
+				return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
 			}
 			// ±Inf / y
 			return z.SetInf(sign != 0)
@@ -2297,7 +2271,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	if y.isZero() {
 		if x.isZero() {
 			// 0 / 0
-			return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+			return c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
 		}
 		// x / 0
 		z.Context.Conditions |= DivisionByZero
@@ -2341,7 +2315,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		if m == unnecessary {
 			// Match the inexact path in quo and quoBig.
 			z.Context.Conditions |= Inexact | Rounded
-			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
+			return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
 		}
 		z.setZero(sign, c.etiny())
 		z.Context.Conditions |= Subnormal | Underflow | Inexact | Rounded
@@ -2394,8 +2368,8 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		var r big.Int
 		exact = z.quoBig(m, xb, x.form, yb, y.form, &r)
 	}
-	if z.isSpecial() {
-		return z
+	if !exact && m == unnecessary {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
 	}
 	if exact {
 		if exp < ideal {
@@ -2463,11 +2437,6 @@ func (z *Big) finishQuo(m RoundingMode, q, r, y uint64, sign form) bool {
 	rc := 1
 	if hi, lo := bits.Mul64(r, 2); hi == 0 {
 		rc = arith.Cmp(lo, y)
-	}
-
-	if m == unnecessary {
-		z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
-		return false
 	}
 
 	if m.needsInc(z.compact&1 != 0, rc, sign == 0) {
@@ -2562,11 +2531,6 @@ func (z *Big) quoBig(
 		rc = r.Mul(r, cst.TwoInt).CmpAbs(y)
 	}
 
-	if m == unnecessary {
-		z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
-		return false
-	}
-
 	if m.needsInc(q.Bit(0) != 0, rc, xneg == yneg) {
 		z.Context.Conditions |= Rounded
 		z.precision = arith.BigLength(q)
@@ -2596,7 +2560,7 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 		if y.isZero() {
 			if x.isZero() {
 				// 0 / 0
-				return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+				return c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
 			}
 			// x / 0
 			z.Context.Conditions |= DivisionByZero
@@ -2609,7 +2573,7 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 		z, _ = c.quorem(z, nil, x, y)
 		z.exp = 0
 		if z.Precision() > c.precision() {
-			return z.setNaN(DivisionImpossible, qnan, quointprec)
+			return c.OperatingMode.setNaN(z, DivisionImpossible, qnan, quointprec)
 		}
 		return c.fix(z)
 	}
@@ -2617,14 +2581,14 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
-	if z.checkNaNs(x, y, division) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
 	if x.form&inf != 0 {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
-			return z.setNaN(InvalidOperation, qnan, quoinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
 		}
 		// ±Inf / y
 		return z.SetInf(sign != 0)
@@ -2650,8 +2614,9 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		if y.isZero() {
 			if x.isZero() {
 				// 0 / 0
-				z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
-				r.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+				c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
+				c.OperatingMode.setNaN(r, InvalidOperation|DivisionUndefined, qnan, quo00)
+				return z, r
 			}
 			// x / 0
 			z.Context.Conditions |= DivisionByZero
@@ -2670,15 +2635,21 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
-	if z.checkNaNs(x, y, division) {
-		return z, r.Set(z)
+	// Either input may alias z. Capture the signal before quieting it.
+	signaling := x.IsNaN(-1) || y.IsNaN(-1)
+	if c.checkNaNs(z, x, y) {
+		if signaling {
+			r.Context.Conditions |= InvalidOperation
+		}
+		return z, r.Copy(z)
 	}
 
 	if x.form&inf != 0 {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
-			z.setNaN(InvalidOperation, qnan, quoinfinf)
-			return z, r.Set(z)
+			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
+			r.Context.Conditions |= InvalidOperation
+			return z, r.Copy(z)
 		}
 		// ±Inf / y
 		return z.SetInf(sign != 0), r.SetInf(x.form&signbit != 0)
@@ -2696,10 +2667,10 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 
 	if x.adjusted()-y.adjusted() > zp {
 		if z0 != nil {
-			z0.setNaN(DivisionImpossible, qnan, quorem_)
+			c.OperatingMode.setNaN(z0, DivisionImpossible, qnan, quorem_)
 		}
 		if z1 != nil {
-			z1.setNaN(DivisionImpossible, qnan, quorem_)
+			c.OperatingMode.setNaN(z1, DivisionImpossible, qnan, quorem_)
 		}
 		return z0, z1
 	}
@@ -2831,7 +2802,7 @@ func (c Context) Reduce(z *Big) *Big {
 func (c Context) reduceTo(z *Big, limit int) *Big {
 	if z.isSpecial() {
 		// Same semantics as plus(z), i.e. z+0.
-		z.checkNaNs(z, z, reduction)
+		c.checkNaNs(z, z, nil)
 		return z
 	}
 
@@ -2913,10 +2884,10 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		if y.isZero() {
 			if x.isZero() {
 				// 0 / 0
-				return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+				return c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
 			}
 			// x / 0
-			return z.setNaN(InvalidOperation, qnan, remx0)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, remx0)
 		}
 		if x.isZero() {
 			// 0 / y
@@ -2931,7 +2902,7 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		z.exp = exp
 		tmp.exp = 0
 		if tmp.Precision() > c.precision() {
-			return z.setNaN(DivisionImpossible, qnan, quointprec)
+			return c.OperatingMode.setNaN(z, DivisionImpossible, qnan, quointprec)
 		}
 		return c.finish(z)
 	}
@@ -2939,17 +2910,17 @@ func (c Context) Rem(z, x, y *Big) *Big {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
-	if z.checkNaNs(x, y, division) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
 	if x.form&inf != 0 {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
-			return z.setNaN(InvalidOperation, qnan, quoinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
 		}
 		// ±Inf / y
-		return z.setNaN(InvalidOperation, qnan, reminfy)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, reminfy)
 	}
 	// x / ±Inf
 	return c.Set(z, x)
@@ -3004,11 +2975,8 @@ func (c Context) round(z *Big) *Big {
 
 // RoundToInt rounds z down to an integral value.
 func (c Context) RoundToInt(z *Big) *Big {
-	if z.invalidContext(c) {
+	if c.CheckNaNs(z, z, nil) {
 		return z
-	}
-	if z.IsNaN(-1) {
-		return z.setNaN(InvalidOperation, qnan|z.form&signbit, z.Payload())
 	}
 	if z.isSpecial() || z.exp >= 0 {
 		return z
@@ -3069,7 +3037,7 @@ func (c Context) shiftr(z *Big, n uint64) bool {
 // Sqrt sets z to the square root of x and returns z.
 // Square root always rounds to nearest, ties to even.
 func (c Context) Sqrt(z, x *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(x, nil, 0) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 	ideal := x.exp >> 1
@@ -3077,8 +3045,7 @@ func (c Context) Sqrt(z, x *Big) *Big {
 		return c.fix(z.setZero(x.form, ideal))
 	}
 	if x.Signbit() {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 	if x.IsInf(+1) {
 		return z.SetInf(false)
@@ -3116,7 +3083,7 @@ func (c Context) Sqrt(z, x *Big) *Big {
 		return z.SetBigMantScale(&root, -ideal)
 	}
 	if c.precision() == UnlimitedPrecision {
-		return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 
 	z.Context.Conditions |= Rounded
@@ -3249,7 +3216,7 @@ func (c Context) Sub(z, x, y *Big) *Big {
 	// NaN - NaN
 	// NaN - y
 	// x - NaN
-	if z.checkNaNs(x, y, subtraction) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
@@ -3257,7 +3224,7 @@ func (c Context) Sub(z, x, y *Big) *Big {
 		if y.form&inf != 0 && (x.form&signbit == y.form&signbit) {
 			// -Inf - -Inf
 			// -Inf - -Inf
-			return z.setNaN(InvalidOperation, qnan, subinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, subinfinf)
 		}
 		// ±Inf - y
 		// -Inf - +Inf
