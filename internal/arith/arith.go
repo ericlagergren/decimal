@@ -25,6 +25,10 @@ func Words(x uint64) []big.Word {
 //
 // x is assumed to be unsigned.
 func Add(z, x *big.Int, y uint64) *big.Int {
+	if bits.UintSize == 32 && y>>32 != 0 {
+		var v big.Int
+		return z.Add(x, v.SetUint64(y))
+	}
 	zw := z.Bits()
 	switch xw := x.Bits(); {
 	default:
@@ -41,6 +45,14 @@ func Add(z, x *big.Int, y uint64) *big.Int {
 //
 // x is assumed to be unsigned.
 func Sub(z, x *big.Int, y uint64) *big.Int {
+	if bits.UintSize == 32 && y>>32 != 0 {
+		var v big.Int
+		v.SetUint64(y)
+		if x.Cmp(&v) < 0 {
+			panic("underflow")
+		}
+		return z.Sub(x, &v)
+	}
 	zw := z.Bits()
 	switch xw := x.Bits(); {
 	default:
@@ -57,6 +69,10 @@ func Sub(z, x *big.Int, y uint64) *big.Int {
 //
 // x is assumed to be unsigned.
 func Mul(z, x *big.Int, y uint64) *big.Int {
+	if bits.UintSize == 32 && y>>32 != 0 {
+		var v big.Int
+		return z.Mul(x, v.SetUint64(y))
+	}
 	if y == 0 || x.Sign() == 0 {
 		return z.SetUint64(0)
 	}
