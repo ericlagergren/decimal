@@ -7,7 +7,7 @@ import . "github.com/ericlagergren/decimal"
 // bits, leaving the original fixture intact for error messages.
 func resultConditions(c *Case) Condition {
 	switch c.Op {
-	case OpDivide, OpDivideInt, OpRemainder:
+	case OpDivide, OpDivideInt, OpRemainder, OpRemainderNear:
 		if c.Conditions&DivisionUndefined != 0 {
 			return c.Conditions | InvalidOperation
 		}

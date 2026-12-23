@@ -9,7 +9,7 @@ import (
 
 func TestDivisionUndefinedConditions(t *testing.T) {
 	ctx := Context{Precision: 3}
-	for _, op := range []Op{OpDivide, OpDivideInt, OpRemainder} {
+	for _, op := range []Op{OpDivide, OpDivideInt, OpRemainder, OpRemainderNear} {
 		c := Case{Op: op, Conditions: DivisionUndefined}
 		got := binary[op](ctx, WithContext(ctx), New(0, 2), New(0, 0))
 		if !got.IsNaN(1) || got.Signbit() || got.Context.Conditions != DivisionUndefined|InvalidOperation {
