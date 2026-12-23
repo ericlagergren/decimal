@@ -1773,19 +1773,10 @@ func (c Context) NextMinus(z, x *Big) *Big {
 		return z.SetBigMantScale(m, -c.etop())
 	}
 
-	// Below the smallest positive unit, a fixed perturbation can
-	// cross zero. Select the adjacent signed zero or unit directly.
-	if !x.isZero() && x.adjusted() < c.etiny() {
-		if x.Signbit() {
-			return z.setTriple(1, signbit, c.etiny())
-		}
-		return z.setZero(0, c.etiny())
-	}
-
 	c.RoundingMode = ToNegativeInf
-	old := z.Context.Conditions
+	c.Set(z, x)
 	c.Sub(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
-	z.Context.Conditions = old
+	z.Context.Conditions &= c.Conditions
 	return z
 }
 
@@ -1812,19 +1803,10 @@ func (c Context) NextPlus(z, x *Big) *Big {
 		return z.SetBigMantScale(m, -c.etop())
 	}
 
-	// Below the smallest positive unit, a fixed perturbation can
-	// cross zero. Select the adjacent signed zero or unit directly.
-	if !x.isZero() && x.adjusted() < c.etiny() {
-		if !x.Signbit() {
-			return z.setTriple(1, 0, c.etiny())
-		}
-		return z.setZero(signbit, c.etiny())
-	}
-
 	c.RoundingMode = ToPositiveInf
-	old := z.Context.Conditions
+	c.Set(z, x)
 	c.Add(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
-	z.Context.Conditions = old
+	z.Context.Conditions &= c.Conditions
 	return z
 }
 
@@ -2673,7 +2655,12 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
+	// Either input may alias z. Capture the signal before quieting it.
+	signaling := x.IsNaN(-1) || y.IsNaN(-1)
 	if c.checkNaNs(z, x, y) {
+		if signaling {
+			r.Context.Conditions |= InvalidOperation
+		}
 		return z, r.Copy(z)
 	}
 
@@ -2681,6 +2668,7 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
 			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
+			r.Context.Conditions |= InvalidOperation
 			return z, r.Copy(z)
 		}
 		// ±Inf / y
