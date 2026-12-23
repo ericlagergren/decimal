@@ -8,9 +8,9 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"math/bits"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/ericlagergren/decimal/internal/arith"
@@ -697,9 +697,10 @@ func (z *Big) CopySign(x, y *Big) *Big {
 	return z
 }
 
-// Float64 returns x as a float64 and a bool indicating whether
-// x can fit into a float64 without truncation, overflow, or
-// underflow.
+// Float64 returns the nearest float64 to x and reports whether
+// the conversion was exact. Ties round to even.
+//
+// For example, 0.5 is exact and 0.1 is not.
 //
 // Special values are considered exact; however, special values
 // that occur because the magnitude of x is too large to be
@@ -712,7 +713,10 @@ func (x *Big) Float64() (f float64, ok bool) {
 	if !x.IsFinite() {
 		switch x.form {
 		case pinf, ninf:
-			return math.Inf(int(x.form & signbit)), true
+			if x.Signbit() {
+				return math.Inf(-1), true
+			}
+			return math.Inf(1), true
 		case snan, qnan:
 			return math.NaN(), true
 		case ssnan, sqnan:
@@ -720,33 +724,40 @@ func (x *Big) Float64() (f float64, ok bool) {
 		}
 	}
 
-	const (
-		maxMantissa = 1<<53 + 1 // largest exact mantissa
-	)
-
-	parse := false
-	switch xc := x.compact; {
-	case !x.isCompact():
-		parse = true
+	switch {
 	case x.isZero():
+		f, ok = 0, true
+	// Check magnitude before materializing a power of ten. Values
+	// below 1e-324 round to zero, and 1e309 already overflows.
+	case x.exp > 309-x.Precision():
+		f = math.Inf(1)
+	case x.exp < -323-x.Precision():
 		f = 0
-		ok = true
-	case x.exp == 0:
-		f = float64(xc)
-		ok = xc < maxMantissa || (xc&(xc-1)) == 0
-	case x.exp > 0:
-		f = float64(x.compact) * math.Pow10(x.exp)
-		ok = x.compact < maxMantissa && !math.IsInf(f, 0) && !math.IsNaN(f)
-	case x.exp < 0:
-		f = float64(x.compact) / math.Pow10(-x.exp)
-		ok = x.compact < maxMantissa && !math.IsInf(f, 0) && !math.IsNaN(f)
+	case x.isCompact() && x.exp == 0:
+		f = float64(x.compact)
+		ok = bits.Len64(x.compact)-bits.TrailingZeros64(x.compact) <= 53
+	case x.isCompact() && x.compact <= 1<<53 && x.exp < 0 && x.exp >= -19:
+		// Both operands convert exactly. The quotient is dyadic
+		// precisely when the coefficient cancels every factor of 5.
+		p, _ := arith.Pow10(uint64(-x.exp))
+		f = float64(x.compact) / float64(p)
+		ok = x.compact%(p>>uint(-x.exp)) == 0
 	default:
-		parse = true
-	}
-
-	if parse {
-		f, _ = strconv.ParseFloat(x.String(), 64)
-		ok = !math.IsInf(f, 0) && !math.IsNaN(f)
+		// Round the exact ratio once. Avoid filling the shared power
+		// cache when a long coefficient offsets a large negative exponent.
+		var num, den, power big.Int
+		if x.isCompact() {
+			num.SetUint64(x.compact)
+		} else {
+			num.Set(&x.unscaled)
+		}
+		power.SetUint64(arith.Abs(int64(x.exp)))
+		den.Exp(c.TenInt, &power, nil)
+		if x.exp > 0 {
+			num.Mul(&num, &den)
+			den.SetUint64(1)
+		}
+		f, ok = new(big.Rat).SetFrac(&num, &den).Float64()
 	}
 
 	if x.form&signbit != 0 {
@@ -757,7 +768,7 @@ func (x *Big) Float64() (f float64, ok bool) {
 
 // Float sets z, which may be nil, to x and returns z.
 //
-// The result is undefined if z is a NaN value.
+// The result is undefined if x is a NaN value.
 func (x *Big) Float(z *big.Float) *big.Float {
 	if debug {
 		x.validate()
@@ -771,11 +782,14 @@ func (x *Big) Float(z *big.Float) *big.Float {
 	case finite, finite | signbit:
 		if x.isZero() {
 			z.SetUint64(0)
+			if x.Signbit() {
+				z.Neg(z)
+			}
 		} else {
 			z.SetRat(x.Rat(nil))
 		}
 	case pinf, ninf:
-		z.SetInf(x.form == pinf)
+		z.SetInf(x.Signbit())
 	default: // snan, qnan, ssnan, sqnan:
 		z.SetUint64(0)
 	}
@@ -1471,12 +1485,7 @@ func (z *Big) SetFloat(x *big.Float) *Big {
 
 	neg := x.Signbit()
 	if x.Sign() == 0 {
-		if neg {
-			z.form |= signbit
-		}
-		z.compact = 0
-		z.precision = 1
-		return z
+		return z.setZero(0, 0).SetSignbit(neg)
 	}
 
 	z.exp = 0
@@ -1489,7 +1498,7 @@ func (z *Big) SetFloat(x *big.Float) *Big {
 		}
 	}
 
-	if mant, acc := x0.Uint64(); acc == big.Exact {
+	if mant, acc := x0.Uint64(); acc == big.Exact && mant != c.Inflated {
 		z.compact = mant
 		z.precision = arith.Length(mant)
 	} else {

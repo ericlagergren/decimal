@@ -212,8 +212,9 @@ func TestIssue146(t *testing.T) {
 func TestIssue158(t *testing.T) {
 	val := New(1, -300)
 	f, ok := val.Float64()
-	if !ok {
-		t.Fatal("expected true, got false")
+	// 1e300 is in range but its odd factor 5^300 exceeds 53 bits.
+	if ok {
+		t.Fatal("1e300 is not exactly representable as a float64")
 	}
 	if f != float64(1e300) {
 		t.Fatalf("expected 1e300, got %f", f)
