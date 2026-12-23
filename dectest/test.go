@@ -43,7 +43,13 @@ func run(r io.Reader, exhaustive bool, report func(*Case, error)) (counts, error
 	s := NewScanner(r)
 	for s.Scan() {
 		c := s.Case()
-		if reason := skipReason(c, exhaustive); reason != "" {
+		reason := skipReason(c, exhaustive)
+		// Context interprets zero as the package default for each limit,
+		// so it cannot enforce an explicit Emin or Emax of zero.
+		if reason == "" && (s.zeroMin || s.zeroMax) {
+			reason = "explicit zero exponent bound"
+		}
+		if reason != "" {
 			totals.skipped++
 			totals.reasons[reason]++
 			continue
