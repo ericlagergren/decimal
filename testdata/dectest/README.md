@@ -28,9 +28,9 @@ extracting the .decTest files, which Git ignores.
 The runner lists checked, failed and skipped cases per file. A strict
 comparison can fail on diagnostic NaN payloads, conditions or representation
 even when the mathematical result agrees. Unsupported operations and modes
-are reported as skips. To include long-running cases, set
-DECIMAL_EXHAUSTIVE=1 and remove -short. Run that option separately with
-appropriate time and memory limits.
+are reported as skips. The short run includes large exponent gaps in
+integer division and remainder, directed powers and powers of one with
+large integer exponents. It exercises the same cases as the full GDA run.
 
 ## NaN comparisons
 
