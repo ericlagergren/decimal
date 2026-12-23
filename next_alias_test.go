@@ -26,3 +26,21 @@ func TestNextAlias(t *testing.T) {
 		}
 	}
 }
+
+func TestNextBelowEtiny(t *testing.T) {
+	c := Context{Precision: 3, MinScale: -2, MaxScale: 2}
+	for _, tc := range []struct{ input, minus, plus string }{
+		{"1E-99999", "0.0000", "0.0001"},
+		{"-1E-99999", "-0.0001", "-0.0000"},
+		{"-9.99E-5", "-0.0001", "-0.0000"},
+	} {
+		for i, op := range []func(*Big, *Big) *Big{c.NextMinus, c.NextPlus} {
+			x, _ := new(Big).SetString(tc.input)
+			op(x, x)
+			want := []string{tc.minus, tc.plus}[i]
+			if x.String() != want || x.Context.Conditions != 0 {
+				t.Errorf("input %s: got %s (%s), want %s", tc.input, x, x.Context.Conditions, want)
+			}
+		}
+	}
+}

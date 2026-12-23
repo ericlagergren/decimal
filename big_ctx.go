@@ -1794,6 +1794,15 @@ func (c Context) NextMinus(z, x *Big) *Big {
 		return z.SetBigMantScale(m, -c.etop())
 	}
 
+	// Below the smallest positive unit, a fixed perturbation can
+	// cross zero. Select the adjacent signed zero or unit directly.
+	if !x.isZero() && x.adjusted() < c.etiny() {
+		if x.Signbit() {
+			return z.setTriple(1, signbit, c.etiny())
+		}
+		return z.setZero(0, c.etiny())
+	}
+
 	c.RoundingMode = ToNegativeInf
 	old := z.Context.Conditions
 	c.Sub(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
@@ -1822,6 +1831,15 @@ func (c Context) NextPlus(z, x *Big) *Big {
 		m := &z.unscaled
 		maxfor(m, c.precision(), -1)
 		return z.SetBigMantScale(m, -c.etop())
+	}
+
+	// Below the smallest positive unit, a fixed perturbation can
+	// cross zero. Select the adjacent signed zero or unit directly.
+	if !x.isZero() && x.adjusted() < c.etiny() {
+		if !x.Signbit() {
+			return z.setTriple(1, 0, c.etiny())
+		}
+		return z.setZero(signbit, c.etiny())
 	}
 
 	c.RoundingMode = ToPositiveInf
