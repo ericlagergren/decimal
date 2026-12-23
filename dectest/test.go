@@ -136,6 +136,38 @@ func arity(op Op) int {
 	return 0
 }
 
+// unclampedArithmetic selects finite cases where a fixed-width format's
+// exponent restriction cannot change the reference result. Inputs must
+// already fit, and a folded result could only have exponent Etop. Keep
+// that boundary and every case expecting Clamped out of this subset.
+func unclampedArithmetic(c *Case) bool {
+	switch c.Op {
+	case OpAbs, OpAdd, OpSubtract, OpMinus, OpMultiply, OpDivide, OpDivideInt,
+		OpRemainder, OpFMA, OpSquareRoot, OpQuantize, OpReduce, OpMax, OpMin,
+		OpMaxMag, OpMinMag, OpCopy, OpCopyAbs, OpCopyNegate, OpCopySign,
+		OpNextMinus, OpNextPlus, OpToIntegralX:
+	default:
+		return false
+	}
+	if c.Conditions & ^(Inexact|Rounded|Subnormal|Underflow) != 0 ||
+		c.Prec < MinPrecision || c.Prec > MaxPrecision ||
+		c.MinScale >= 0 || c.MinScale < MinScale || c.MaxScale <= 0 || c.MaxScale > MaxScale {
+		return false
+	}
+	tiny, top := c.MinScale-c.Prec+1, c.MaxScale-c.Prec+1
+	fits := func(d Data, maxExp int) bool {
+		v, ok := new(Big).SetString(string(d))
+		return ok && v.Context.Conditions == 0 && v.IsFinite() &&
+			v.Precision() <= c.Prec && -v.Scale() >= tiny && -v.Scale() <= maxExp
+	}
+	for _, d := range c.Inputs {
+		if !fits(d, top) {
+			return false
+		}
+	}
+	return fits(c.Output, top-1)
+}
+
 func skipReason(c *Case, exhaustive bool) string {
 	if _, ok := skip[c.ID]; ok {
 		return "excluded ID"
@@ -158,7 +190,9 @@ func skipReason(c *Case, exhaustive bool) string {
 		switch c.Op {
 		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
 		default:
-			return "clamp"
+			if !unclampedArithmetic(c) {
+				return "clamp"
+			}
 		}
 	}
 	for _, d := range c.Inputs {
