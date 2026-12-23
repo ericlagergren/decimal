@@ -67,6 +67,7 @@ func run(r io.Reader, verbose bool, report func(*Case, error)) (counts, error) {
 
 var nilary = map[Op]func(ctx Context, z *Big) *Big{
 	OpReduce:      (Context).Reduce,
+	OpTrim:        Context.Trim,
 	OpToIntegral:  (Context).RoundToIntegralValue,
 	OpToIntegralX: (Context).RoundToInt,
 }
