@@ -2659,6 +2659,9 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 // QuoRem sets z to the quotient x / y and r to the remainder x % y, such that
 // x = z * y + r, and returns the pair (z, r).
 func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
+	if x == nil || y == nil {
+		return c.invalidOperand(z), c.invalidOperand(r)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -3214,6 +3217,9 @@ func (c Context) sqrt3(z *Big) *Big {
 //
 // The result might be rounded, even if z == x.
 func (c Context) Set(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	return c.finish(z.Copy(x))
 }
 
