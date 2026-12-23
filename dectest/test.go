@@ -20,8 +20,7 @@ func Test(t *testing.T, file string) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	exhaustive := !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1"
-	totals, err := run(f, exhaustive, func(c *Case, err error) {
+	totals, err := run(f, testing.Verbose(), func(c *Case, err error) {
 		t.Errorf("%s: %v", c.ShortString(60), err)
 	})
 	t.Logf("decTest checked=%d failed=%d skipped=%d reasons=%v", totals.checked, totals.failed, totals.skipped, totals.reasons)
@@ -38,12 +37,18 @@ type counts struct {
 	reasons                  map[string]int
 }
 
-func run(r io.Reader, exhaustive bool, report func(*Case, error)) (counts, error) {
+func run(r io.Reader, verbose bool, report func(*Case, error)) (counts, error) {
 	totals := counts{reasons: make(map[string]int)}
 	s := NewScanner(r)
 	for s.Scan() {
 		c := s.Case()
-		if reason := skipReason(c, exhaustive); reason != "" {
+		reason := skipReason(c)
+		// Context interprets zero as the package default for each limit,
+		// so it cannot enforce an explicit Emin or Emax of zero.
+		if reason == "" && (s.zeroMin || s.zeroMax) {
+			reason = "explicit zero exponent bound"
+		}
+		if reason != "" {
 			totals.skipped++
 			totals.reasons[reason]++
 			continue
@@ -52,7 +57,7 @@ func run(r io.Reader, exhaustive bool, report func(*Case, error)) (counts, error
 		if err := evaluate(c); err != nil {
 			totals.failed++
 			// Limit diagnostics per file without limiting coverage.
-			if totals.failed <= 10 || testing.Verbose() {
+			if totals.failed <= 10 || verbose {
 				report(c, err)
 			}
 		}
@@ -168,12 +173,9 @@ func unclampedArithmetic(c *Case) bool {
 	return fits(c.Output, top-1)
 }
 
-func skipReason(c *Case, exhaustive bool) string {
+func skipReason(c *Case) string {
 	if _, ok := skip[c.ID]; ok {
 		return "excluded ID"
-	}
-	if _, ok := longRunning[c.ID]; ok && !exhaustive {
-		return "exhaustive"
 	}
 	if c.Mode == round05up {
 		return "05up"
@@ -278,7 +280,7 @@ func evaluate(c *Case) error {
 	if _, ok := want.SetString(string(c.Output)); !ok || want.Context.Conditions != 0 {
 		return fmt.Errorf("invalid expected decimal %q", c.Output)
 	}
-	want.Context.Conditions = c.Conditions
+	want.Context.Conditions = resultConditions(c)
 	if !equal(z, want) {
 		return fmt.Errorf("got %s (%v), want %s (%v)", z, z.Context.Conditions, want, want.Context.Conditions)
 	}

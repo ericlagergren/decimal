@@ -28,6 +28,17 @@ extracting the .decTest files, which Git ignores.
 The runner lists checked, failed and skipped cases per file. A strict
 comparison can fail on diagnostic NaN payloads, conditions or representation
 even when the mathematical result agrees. Unsupported operations and modes
-are reported as skips. To include long-running cases, set
-DECIMAL_EXHAUSTIVE=1 and remove -short. Run that option separately with
-appropriate time and memory limits.
+are reported as skips. The short run includes large exponent gaps in
+integer division and remainder, directed powers and powers of one with
+large integer exponents. It exercises the same cases as the full GDA run.
+
+## NaN comparisons
+
+The runner checks the sign, NaN class, payload and status of every NaN
+result. There is no exception list for generated operation codes.
+DECIMAL_ALLOW_DIAGNOSTICS no longer suppresses failures.
+
+For zero divided by zero, decTest names Division_undefined. The package
+records both DivisionUndefined and the corresponding InvalidOperation
+signal. The runner requires exactly those flags and retains the original
+fixture text in failure messages.
