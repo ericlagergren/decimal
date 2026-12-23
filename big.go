@@ -1464,29 +1464,43 @@ func (z *Big) SetFloat(x *big.Float) *Big {
 		return z.setZero(0, 0).SetSignbit(neg)
 	}
 
-	z.exp = 0
-	x0 := new(big.Float).Copy(x).SetPrec(big.MaxPrec)
-	x0.Abs(x0)
-	if !x.IsInt() {
-		for !x0.IsInt() {
-			x0.Mul(x0, c.TenFloat)
-			z.exp--
-		}
-	}
-
-	if mant, acc := x0.Uint64(); acc == big.Exact && mant != c.Inflated {
-		z.compact = mant
-		z.precision = arith.Length(mant)
-	} else {
-		z.compact = c.Inflated
-		x0.Int(&z.unscaled)
-		z.precision = arith.BigLength(&z.unscaled)
-	}
 	z.form = finite
 	if neg {
 		z.form |= signbit
 	}
-	return z
+	// Write x = m / 2^k with m odd. MinPrec counts the significant
+	// bits through the last one bit, independent of the working precision.
+	p := x.MinPrec()
+	k := int64(p) - int64(x.MantExp(nil))
+	if k <= 0 {
+		z.exp = 0
+		x.Int(&z.unscaled)
+		z.unscaled.Abs(&z.unscaled)
+		return z.norm()
+	}
+
+	if k > int64(arith.MaxInt) {
+		// The decimal scale cannot be represented on a 32-bit host.
+		return z.setNaN(InsufficientStorage, qnan, 0)
+	}
+
+	// Scaling by 2^k is exact. If the scaled exponent does not fit
+	// in a big.Float, take the numerator from the exact fraction.
+	var m big.Int
+	if p <= big.MaxExp {
+		var scaled big.Float
+		scaled.SetMantExp(x, int(k)).Int(&m)
+	} else {
+		r, _ := x.Rat(nil)
+		m.Set(r.Num())
+	}
+
+	// m/2^k = (m*5^k)/10^k. Since m is odd, this is already reduced.
+	z.exp = -int(k)
+	z.unscaled.Exp(c.FiveInt, big.NewInt(k), nil)
+	z.unscaled.Mul(&z.unscaled, &m)
+	z.unscaled.Abs(&z.unscaled)
+	return z.norm()
 }
 
 // SetFloat64 sets z to exactly x.
