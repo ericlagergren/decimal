@@ -14,6 +14,8 @@ dvix270 divideint 1 1e999999999 -> 0
 remx992 remainder +0.100 9E+999999999 -> 0.100
 xdvi004 divideint 3.93591888E-236595626 7242375.00 -> 0
 precision: 7
+maxexponent: 99
+minexponent: -99
 rounding: up
 powx4100 power 0.7 3.3 -> 0.3081936 Inexact Rounded
 `

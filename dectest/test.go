@@ -176,7 +176,7 @@ func evaluate(c *Case) error {
 	if c.Prec < MinPrecision {
 		return fmt.Errorf("invalid precision %d", c.Prec)
 	}
-	ctx := Context{Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale,
+	ctx := Context{DecNumberLimits: true, Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale,
 		MinScaleSet: c.zeroMin, MaxScaleSet: c.zeroMax}
 	z := WithContext(ctx)
 	if c.Op == OpToSci || c.Op == OpToEng {
