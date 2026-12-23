@@ -23,7 +23,7 @@ plux007 plus 1E+2 -> 1.0E+2 Clamped
 	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) {
 		t.Errorf("%s: %v", c.ID, err)
 	})
-	if err != nil || totals.checked != 6 || totals.failed != 0 || totals.skipped != 1 || totals.reasons["clamp"] != 1 {
+	if err != nil || totals.checked != 7 || totals.failed != 0 || totals.skipped != 0 {
 		t.Errorf("counts=%+v err=%v", totals, err)
 	}
 }

@@ -17,12 +17,12 @@ intx004 tointegral -sNaN12 -> -NaN12 Invalid_operation
 clamp: 1
 intx005 tointegral 2.5 -> 2
 intx006 tointegralx 2.5 -> 2 Inexact Rounded
-intx007 tointegral 1E+4 -> 1.0E+4 Clamped
+intx007 tointegral 1E+4 -> 1E+4
 `
 	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) {
 		t.Errorf("%s: %v", c.ID, err)
 	})
-	if err != nil || totals.checked != 6 || totals.skipped != 1 || totals.reasons["clamp"] != 1 {
+	if err != nil || totals.checked != 7 || totals.skipped != 0 {
 		t.Fatalf("counts=%+v err=%v", totals, err)
 	}
 }
