@@ -693,6 +693,10 @@ func (c Context) atan2Specials(z, x, y *Big) *Big {
 
 // Cos returns the cosine, in radians, of x.
 //
+// Argument reduction signals InvalidOperation and InsufficientStorage
+// if the positive exponent exceeds 8192, the input precision, and the
+// requested precision.
+//
 // Range:
 //     Input: all real numbers
 //     Output: -1 <= Cos(x) <= 1
@@ -701,164 +705,7 @@ func (c Context) atan2Specials(z, x, y *Big) *Big {
 //		Cos(NaN)  = NaN
 //		Cos(±Inf) = NaN
 func (c Context) Cos(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, sin) {
-		return z
-	}
-
-	if x.IsInf(0) {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
-	negXSq, halved, ok := ctx.prepCosine(z, x)
-	if !ok {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	ctx.Precision += halved
-	z.Copy(BinarySplitDynamic(ctx,
-		func(_ uint64) *Big { return one.get() },
-		getCosineP(negXSq),
-		func(_ uint64) *Big { return one.get() },
-		ctx.getCosineQ(),
-	))
-
-	// now undo the half angle bit
-	for i := 0; i < halved; i++ {
-		ctx.Mul(z, z, z)
-		ctx.Mul(z, z, two.get())
-		ctx.Sub(z, z, one.get())
-	}
-
-	return c.finish(z)
-}
-
-func (c Context) prepCosine(z, x *Big) (*Big, int, bool) {
-	if z == x {
-		x = getDec(c).Copy(x)
-		defer putDec(x)
-	}
-
-	var tmp Big
-	var twoPi Big
-
-	// For better results, we need to make sure the value we're
-	// working with a value is closer to zero.
-	c.Mul(&twoPi, c.pi(&twoPi), two.get()) // 2 * Pi
-	if x.CmpAbs(&twoPi) >= 0 {
-		// For cos to work correctly the input must be in (-2Pi,
-		// 2Pi).
-		c.Quo(&tmp, x, &twoPi)
-		v, ok := tmp.Int64()
-		if !ok {
-			return nil, 0, false
-		}
-		uv := arith.Abs(v)
-
-		// Adjust so we have ceil(v/10) + ctx.Precision, but check for overflows.
-		// 1+((v-1)/10) will be wildly incorrect for v == 0, but x/y = 0 iff
-		// x = 0 and y != 0. In this case, -2pi <= x >= 2pi, so we're fine.
-		prec, carry := bits.Add64(1+((uv-1)/10), uint64(c.Precision), 0)
-		if carry != 0 || prec > arith.MaxInt {
-			return nil, 0, false
-		}
-		pctx := Context{Precision: int(prec)}
-
-		if uv <= math.MaxInt64/2 {
-			tmp.SetMantScale(v, 0)
-		}
-
-		pctx.Mul(&tmp, &twoPi, &tmp)
-
-		// so toRemove = 2*Pi*v so x - toRemove < 2*Pi
-		c.Sub(z, x, &tmp)
-	} else {
-		z.Copy(x)
-	}
-
-	// add 1 to the precision for the up eventual squaring.
-	c.Precision++
-
-	// now preform the half angle.
-	// we'll repeat this up to log(precision)/log(2) and keep track
-	// since we'll be dividing x we need to give a bit more precision
-	// we'll be repeated applying the double angle formula
-	// we could use a higher angle formula but wouldn't buy us anything.
-	// Each time we half we'll have to increase the values precision by 1
-	// and since we'll dividing at most 11 time that means at most 11 digits
-	// but we'll figure out the minimum time we'll apply the double angle
-	// formula
-
-	// we'll we reduce until it's x <= p where p= 1/2^8 (approx 0.0039)
-	// we figure out the number of time to divide by solving for r
-	// in x/p = 2^r  so r = log(x/p)/log(2)
-
-	xf, _ := z.Float64()
-	// We only need to do the calculation if xf >= 0.0004. Anything below that
-	// and we're <= 0.
-	var halved int
-	if xf = math.Abs(xf); xf >= 0.0004 {
-		// Originally: ceil(log(xf/0.0048828125) / ln2)
-		halved = int(math.Ceil(1.4427*math.Log(xf) + 11))
-		// The general case is halved > 0, since we only get 0 if xf is very
-		// close to 0.0004.
-		if halved > 0 {
-			// Increase the precision based on the number of divides. Overflow is
-			// unlikely, but possible.
-			c.Precision += halved
-			if c.Precision <= halved {
-				return nil, 0, false
-			}
-			// The maximum value for halved will be 14, given
-			//     ceil(1.4427*log(2*pi)+11) = 14
-			c.Quo(z, z, tmp.SetUint64(1<<uint64(halved)))
-		}
-	}
-
-	c.Mul(z, z, z)
-	z.CopyNeg(z)
-	return z, halved, true
-}
-
-func getCosineP(negXSq *Big) func(n uint64) *Big {
-	return func(n uint64) *Big {
-		if n == 0 {
-			return one.get()
-		}
-		return negXSq
-	}
-}
-
-func (c Context) getCosineQ() func(n uint64) *Big {
-	var q, tmp Big
-	return func(n uint64) *Big {
-		// (0) = 1, q(n) = 2n(2n-1) for n > 0
-		if n == 0 {
-			return one.get()
-		}
-
-		// most of the time n will be a small number so
-		// use the fastest method to calculate 2n(2n-1)
-		const cosine4NMaxN = 2147483648
-		if n < cosine4NMaxN {
-			// ((n*n) << 2) - (n << 1)
-			return q.SetUint64((2 * n) * (2*n - 1))
-		}
-		q.SetUint64(n)
-		c.Mul(&tmp, &q, two.get())
-		c.Mul(&q, &tmp, &tmp)
-		return c.Sub(&q, &q, &tmp)
-	}
+	return c.trig(z, x, trigCos)
 }
 
 // Ceil sets z to the least integer value greater than or equal
@@ -3347,6 +3194,10 @@ func (c Context) SetString(z *Big, s string) (*Big, bool) {
 
 // Sin returns the sine, in radians, of x.
 //
+// Argument reduction signals InvalidOperation and InsufficientStorage
+// if the positive exponent exceeds 8192, the input precision, and the
+// requested precision.
+//
 // Range:
 //     Input: all real numbers
 //     Output: -1 <= Sin(x) <= 1
@@ -3355,128 +3206,7 @@ func (c Context) SetString(z *Big, s string) (*Big, bool) {
 //     Sin(NaN) = NaN
 //     Sin(Inf) = NaN
 func (c Context) Sin(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, sin) {
-		return z
-	}
-
-	if !x.IsFinite() {
-		// sin(inf) = NaN
-		// sin(NaN) = NaN
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	if x.isZero() {
-		// sin(±0) = ±0
-		return z.setZero(x.form&signbit, 0)
-	}
-
-	if x.adjusted() < -1 {
-		return c.smallAngle(z, x, false)
-	}
-
-	// Sin(x) = Cos(pi/2 - x)
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-	pi2 := ctx.pi2(getDec(ctx))
-	ctx.Cos(z, ctx.Sub(z, pi2, x))
-	putDec(pi2)
-
-	return c.finish(z)
-}
-
-// smallAngle evaluates sin(x) or tan(x) directly for |x| < 0.1.
-// Subtracting x from pi/2 or 1 from sec(x)^2 loses significant
-// digits near zero.
-func (c Context) smallAngle(z, x *Big, tangent bool) *Big {
-	// When the cubic correction lies beyond both the input and
-	// output digits, only its sign matters for rounding and ties.
-	digits := max(x.Precision(), c.precision())
-	if x.adjusted() < -(digits/2 + 2) {
-		delta := New(1, digits+2-x.adjusted())
-		sign := x.form
-		if !tangent {
-			sign ^= signbit
-		}
-		z.form = c.add(z, x, x.form, delta, sign)
-		return c.finishAngle(z)
-	}
-
-	// A higher-order correction can be lost even when the cubic
-	// term survives. Retry if a perturbation of the last two working
-	// digits could change the rounded value or subnormal status.
-	for p := digits + 2*defaultExtraPrecision; p <= MaxPrecision; p *= 2 {
-		ctx := Context{Precision: p}
-		var sum, lo, hi Big
-		ctx.angleSeries(&sum, x, tangent)
-		if !sum.IsFinite() {
-			return z.setNaN(InvalidOperation, qnan, sin)
-		}
-		delta := New(1, p-3-sum.adjusted())
-		c.finishAngle(ctx.Sub(&lo, &sum, delta))
-		c.finishAngle(ctx.Add(&hi, &sum, delta))
-		if lo.Cmp(&hi) == 0 && lo.Context.Conditions == hi.Context.Conditions {
-			z.Context.Conditions |= lo.Context.Conditions
-			return z.Copy(&lo)
-		}
-	}
-	return z.setNaN(InvalidOperation|InsufficientStorage, qnan, sin)
-}
-
-// angleSeries evaluates sin(x) = x - x^3/3! + x^5/5! - ... with
-// intermediate powers outside the caller's scale limits.
-func (ctx Context) angleSeries(sum, x *Big, tangent bool) {
-	var term, x2, divisor Big
-	ctx.Mul(&x2, x, x)
-	x2.CopyNeg(&x2)
-	term.Copy(x)
-	sum.Copy(x)
-	for n := uint64(2); ; n += 2 {
-		ctx.Mul(&term, &term, &x2)
-		ctx.Quo(&term, &term, divisor.SetUint64(n*(n+1)))
-		ctx.Add(sum, sum, &term)
-		if !term.IsFinite() || term.isZero() || term.adjusted() < sum.adjusted()-ctx.Precision {
-			break
-		}
-	}
-	if tangent {
-		ctx.Quo(sum, sum, ctx.Cos(&x2, x))
-	}
-}
-
-// finishAngle rounds a nonzero small-angle result once. For subnormals
-// the unit in the last place is fixed, even across a carry.
-func (c Context) finishAngle(z *Big) *Big {
-	z.Context.Conditions |= Inexact | Rounded
-	if z.adjusted() >= c.emin() {
-		return c.round(z)
-	}
-
-	tiny := c.etiny()
-	z.Context.Conditions |= Subnormal | Underflow
-	if z.adjusted() < tiny {
-		// Distinguish the two sides of half a unit before discarding
-		// the entire coefficient. This also avoids a huge divisor.
-		cmp := z.CmpAbs(New(5, 1-tiny))
-		if c.RoundingMode.needsInc(false, cmp, !z.Signbit()) {
-			return z.setTriple(1, z.form, tiny)
-		}
-		z.Context.Conditions |= Clamped
-		return z.setZero(z.form, tiny)
-	}
-
-	c.Quantize(z, -tiny)
-	if z.exp > tiny {
-		c.shiftl(z, 1)
-		z.exp = tiny
-	}
-	return z
+	return c.trig(z, x, trigSin)
 }
 
 // Sub sets z to x - y and returns z.
@@ -3518,131 +3248,17 @@ func (c Context) Sub(z, x, y *Big) *Big {
 
 // Tan returns the tangent, in radians, of x.
 //
+// Argument reduction signals InvalidOperation and InsufficientStorage
+// if the positive exponent exceeds 8192, the input precision, and the
+// requested precision.
+//
 // Range:
-//     Input: -pi/2 <= x <= pi/2
+//     Input: all real numbers
 //     Output: all real numbers
 //
 // Special cases:
 //     Tan(NaN) = NaN
 //     Tan(±Inf) = NaN
 func (c Context) Tan(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, sin) {
-		return z
-	}
-
-	if !x.IsFinite() {
-		// tan(NaN) = NaN
-		// tan(inf) = NaN
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	if x.isZero() {
-		return z.setZero(x.form&signbit, 0)
-	}
-	if x.adjusted() < -1 {
-		return c.smallAngle(z, x, true)
-	}
-
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
-	// Argument reduction writes z. Preserve the original angle for
-	// both reduction and the precision adjustment near pi/2.
-	if z == x {
-		x = getDec(ctx).Copy(x)
-		defer putDec(x)
-	}
-	x0, ok := ctx.prepTan(z, x)
-	if !ok {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	// tan(x) = sign(x)*sqrt(1/cos(x)^2-1)
-
-	// tangent has an asymptote at pi/2 and we'll need more
-	// precision as we get closer the reason we need it is as we
-	// approach pi/2 is due to the squaring portion, it will
-	// cause the small value of Cosine to be come extremely
-	// small. we COULD fix it by simply doubling the precision,
-	// however, when the precision gets larger it will be
-	// a significant impact to performance, instead we'll only
-	// add the extra precision when we need it by using the
-	// difference to see how much extra precision we need we'll
-	// speed things up by only using a quick compare to see if we
-	// need to do a deeper inspection.
-	tctx := ctx.dup()
-	tmp := getDec(tctx)
-	defer putDec(tmp)
-
-	if x.CmpAbs(onePtFour.get()) >= 0 {
-		if x.Signbit() {
-			ctx.Add(tmp, x, ctx.pi2(tmp))
-		} else {
-			ctx.Sub(tmp, x, ctx.pi2(tmp))
-		}
-		tctx.Precision += tmp.Scale() - tmp.Precision()
-	}
-
-	tctx.Cos(tmp, x0)
-	ctx.Mul(tmp, tmp, tmp)
-	ctx.Quo(tmp, one.get(), tmp)
-	ctx.Sub(tmp, tmp, one.get())
-	tctx.Sqrt(tmp, tmp)
-	if x0.Signbit() {
-		tmp.CopyNeg(tmp)
-	}
-	ctx.Precision -= defaultExtraPrecision
-	return ctx.Set(z, tmp)
-}
-
-func (c Context) prepTan(z, x *Big) (*Big, bool) {
-	if pi2 := c.pi2(z); x.CmpAbs(pi2) >= 0 {
-		// For tan to work correctly the input must be in (-2pi,
-		// 2pi)
-		if x.Signbit() {
-			c.Add(z, x, pi2)
-		} else {
-			c.Sub(z, x, pi2)
-		}
-
-		var tmp Big
-		c.QuoInt(z, z, c.pi(&tmp))
-		if x.Signbit() {
-			c.Sub(z, z, one.get())
-		} else {
-			c.Add(z, z, one.get())
-		}
-
-		v, ok := z.Int64()
-		if !ok {
-			return nil, false
-		}
-		uv := arith.Abs(v)
-
-		// Adjust so we have ceil(v/10) + ctx.Precision, but check for overflows.
-		// 1+((v-1)/10) will be widly incorrect for v == 0, but x/y = 0 iff
-		// x = 0 and y != 0. In this case, -2pi <= x >= 2pi, so we're fine.
-		prec, carry := bits.Add64(1+((uv-1)/10), uint64(c.Precision), 0)
-		if carry != 0 || prec > arith.MaxInt {
-			return nil, false
-		}
-		pctx := Context{Precision: int(prec)}
-
-		pctx.Mul(z, pctx.pi(&tmp), z)
-
-		c.Precision = c.precision() + 1
-		// so toRemove = m*Pi so |x-toRemove| < Pi/2
-		c.Sub(z, x, z)
-	} else {
-		z.Copy(x)
-	}
-	return z, true
+	return c.trig(z, x, trigTan)
 }
