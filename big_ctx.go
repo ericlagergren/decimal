@@ -14,7 +14,7 @@ func (c Context) Abs(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if !z.invalidContext(c) && !z.checkNaNs(x, x, absvalue) {
+	if !c.CheckNaNs(z, x, nil) {
 		c.finish(z.copyAbs(x))
 	}
 	return z
@@ -38,7 +38,7 @@ func (c Context) Add(z, x, y *Big) *Big {
 	// NaN + NaN
 	// NaN + y
 	// x + NaN
-	if z.checkNaNs(x, y, addition) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
@@ -46,7 +46,7 @@ func (c Context) Add(z, x, y *Big) *Big {
 		if y.form&inf != 0 && x.form^y.form == signbit {
 			// +Inf + -Inf
 			// -Inf + +Inf
-			return z.setNaN(InvalidOperation, qnan, addinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, addinfinf)
 		}
 		// ±Inf + y
 		// +Inf + +Inf
@@ -321,17 +321,13 @@ func (c Context) Acos(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, acos) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
 	cmp1 := x.CmpAbs(one.get())
 	if cmp1 > 0 {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 
 	if cmp1 == 0 {
@@ -367,17 +363,13 @@ func (c Context) Asin(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, asin) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
 	cmp1 := x.CmpAbs(one.get())
 	if cmp1 > 0 {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 
 	if cmp1 == 0 {
@@ -418,10 +410,7 @@ func (c Context) Atan(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, atan) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -616,10 +605,7 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 		x.validate()
 		y.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(y, x, atan2) {
+	if c.CheckNaNs(z, y, x) {
 		return z
 	}
 
@@ -693,6 +679,10 @@ func (c Context) atan2Specials(z, x, y *Big) *Big {
 
 // Cos returns the cosine, in radians, of x.
 //
+// Argument reduction signals InvalidOperation and InsufficientStorage
+// if the positive exponent exceeds 8192, the input precision, and the
+// requested precision.
+//
 // Range:
 //     Input: all real numbers
 //     Output: -1 <= Cos(x) <= 1
@@ -701,164 +691,7 @@ func (c Context) atan2Specials(z, x, y *Big) *Big {
 //		Cos(NaN)  = NaN
 //		Cos(±Inf) = NaN
 func (c Context) Cos(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, sin) {
-		return z
-	}
-
-	if x.IsInf(0) {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
-	negXSq, halved, ok := ctx.prepCosine(z, x)
-	if !ok {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	ctx.Precision += halved
-	z.Copy(BinarySplitDynamic(ctx,
-		func(_ uint64) *Big { return one.get() },
-		getCosineP(negXSq),
-		func(_ uint64) *Big { return one.get() },
-		ctx.getCosineQ(),
-	))
-
-	// now undo the half angle bit
-	for i := 0; i < halved; i++ {
-		ctx.Mul(z, z, z)
-		ctx.Mul(z, z, two.get())
-		ctx.Sub(z, z, one.get())
-	}
-
-	return c.finish(z)
-}
-
-func (c Context) prepCosine(z, x *Big) (*Big, int, bool) {
-	if z == x {
-		x = getDec(c).Copy(x)
-		defer putDec(x)
-	}
-
-	var tmp Big
-	var twoPi Big
-
-	// For better results, we need to make sure the value we're
-	// working with a value is closer to zero.
-	c.Mul(&twoPi, c.pi(&twoPi), two.get()) // 2 * Pi
-	if x.CmpAbs(&twoPi) >= 0 {
-		// For cos to work correctly the input must be in (-2Pi,
-		// 2Pi).
-		c.Quo(&tmp, x, &twoPi)
-		v, ok := tmp.Int64()
-		if !ok {
-			return nil, 0, false
-		}
-		uv := arith.Abs(v)
-
-		// Adjust so we have ceil(v/10) + ctx.Precision, but check for overflows.
-		// 1+((v-1)/10) will be wildly incorrect for v == 0, but x/y = 0 iff
-		// x = 0 and y != 0. In this case, -2pi <= x >= 2pi, so we're fine.
-		prec, carry := bits.Add64(1+((uv-1)/10), uint64(c.Precision), 0)
-		if carry != 0 || prec > arith.MaxInt {
-			return nil, 0, false
-		}
-		pctx := Context{Precision: int(prec)}
-
-		if uv <= math.MaxInt64/2 {
-			tmp.SetMantScale(v, 0)
-		}
-
-		pctx.Mul(&tmp, &twoPi, &tmp)
-
-		// so toRemove = 2*Pi*v so x - toRemove < 2*Pi
-		c.Sub(z, x, &tmp)
-	} else {
-		z.Copy(x)
-	}
-
-	// add 1 to the precision for the up eventual squaring.
-	c.Precision++
-
-	// now preform the half angle.
-	// we'll repeat this up to log(precision)/log(2) and keep track
-	// since we'll be dividing x we need to give a bit more precision
-	// we'll be repeated applying the double angle formula
-	// we could use a higher angle formula but wouldn't buy us anything.
-	// Each time we half we'll have to increase the values precision by 1
-	// and since we'll dividing at most 11 time that means at most 11 digits
-	// but we'll figure out the minimum time we'll apply the double angle
-	// formula
-
-	// we'll we reduce until it's x <= p where p= 1/2^8 (approx 0.0039)
-	// we figure out the number of time to divide by solving for r
-	// in x/p = 2^r  so r = log(x/p)/log(2)
-
-	xf, _ := z.Float64()
-	// We only need to do the calculation if xf >= 0.0004. Anything below that
-	// and we're <= 0.
-	var halved int
-	if xf = math.Abs(xf); xf >= 0.0004 {
-		// Originally: ceil(log(xf/0.0048828125) / ln2)
-		halved = int(math.Ceil(1.4427*math.Log(xf) + 11))
-		// The general case is halved > 0, since we only get 0 if xf is very
-		// close to 0.0004.
-		if halved > 0 {
-			// Increase the precision based on the number of divides. Overflow is
-			// unlikely, but possible.
-			c.Precision += halved
-			if c.Precision <= halved {
-				return nil, 0, false
-			}
-			// The maximum value for halved will be 14, given
-			//     ceil(1.4427*log(2*pi)+11) = 14
-			c.Quo(z, z, tmp.SetUint64(1<<uint64(halved)))
-		}
-	}
-
-	c.Mul(z, z, z)
-	z.CopyNeg(z)
-	return z, halved, true
-}
-
-func getCosineP(negXSq *Big) func(n uint64) *Big {
-	return func(n uint64) *Big {
-		if n == 0 {
-			return one.get()
-		}
-		return negXSq
-	}
-}
-
-func (c Context) getCosineQ() func(n uint64) *Big {
-	var q, tmp Big
-	return func(n uint64) *Big {
-		// (0) = 1, q(n) = 2n(2n-1) for n > 0
-		if n == 0 {
-			return one.get()
-		}
-
-		// most of the time n will be a small number so
-		// use the fastest method to calculate 2n(2n-1)
-		const cosine4NMaxN = 2147483648
-		if n < cosine4NMaxN {
-			// ((n*n) << 2) - (n << 1)
-			return q.SetUint64((2 * n) * (2*n - 1))
-		}
-		q.SetUint64(n)
-		c.Mul(&tmp, &q, two.get())
-		c.Mul(&q, &tmp, &tmp)
-		return c.Sub(&q, &q, &tmp)
-	}
+	return c.trig(z, x, trigCos)
 }
 
 // Ceil sets z to the least integer value greater than or equal
@@ -905,10 +738,7 @@ func (c Context) Exp(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, exp) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -1003,20 +833,51 @@ func (c Context) exp(z, x *Big) *Big {
 		}
 	}
 
-	// Argument reduction:
-	//    exp(x) = e**r ** 10**k where x = r * 10**k
-	z.Copy(x)
-	z.exp -= t
-
-	// TODO(eric): figure out if it's possible to make Horner's
-	// method faster than continued fractions for small
-	// precisions.
-	if false && c.Precision <= 300 {
-		c.expSmall(z, t)
-	} else {
-		c.expLarge(z, t)
+	// Keep the original argument for retries, reusing the temporary
+	// that was needed for the small-argument check when z == x.
+	if z == x {
+		x = lim.Copy(x)
 	}
-	return z
+	old := z.Context.Conditions
+	work := c
+	for {
+		// exp(x) = exp(x / 10^t) ^ (10^t)
+		z.Copy(x)
+		z.exp -= t
+		work.expLarge(z, t)
+		if !c.expNearMidpoint(z, work.Precision) {
+			return z
+		}
+
+		// exp(x) for nonzero decimal x cannot be an exact midpoint.
+		// Double the guard budget until the rounding decision is stable.
+		extra := work.Precision - c.Precision + 8
+		if work.Precision > MaxPrecision-extra-t-8 {
+			return c.OperatingMode.setNaN(z, InsufficientStorage|InvalidOperation, qnan, exp)
+		}
+		work.Precision += extra
+		z.Context.Conditions = old
+	}
+}
+
+// expNearMidpoint probes the sensitivity to error in the last working
+// digits. expLarge keeps eight guard digits in addition to the t digits
+// allowed for amplification by 10^t. This is a heuristic for detecting ambiguous rounding.
+func (c Context) expNearMidpoint(z *Big, prec int) bool {
+	switch c.RoundingMode {
+	case ToNearestEven, ToNearestAway, ToNearestTowardZero:
+	default:
+		return false
+	}
+	if !z.IsFinite() || z.isZero() || z.adjusted() < c.etiny()-1 {
+		return false
+	}
+	var lo, hi Big
+	delta := New(1, prec+5-z.adjusted())
+	work := Context{Precision: prec + 8}
+	work.Sub(&lo, z, delta)
+	work.Add(&hi, z, delta)
+	return c.Round(&lo).Cmp(c.Round(&hi)) != 0
 }
 
 // expSmall returns exp(z) using Horner's scheme.
@@ -1198,7 +1059,7 @@ func (e *expg) Term() Term {
 // Floor sets z to the greatest integer value less than or equal
 // to x and returns z.
 func (c Context) Floor(z, x *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(x, nil, 0) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 	c.RoundingMode = ToNegativeInf
@@ -1230,7 +1091,7 @@ func (c Context) FMA(z, x, y, u *Big) *Big {
 
 // Hypot sets z to Sqrt(p*p + q*q) and returns z.
 func (c Context) Hypot(z, p, q *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(p, q, 0) {
+	if c.CheckNaNs(z, p, q) {
 		return z
 	}
 	if p.IsInf(0) || q.IsInf(0) {
@@ -1263,7 +1124,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 		// With unlimited precision the analogous test proves that, at
 		// q's exponent, the sum lies strictly between adjacent squares.
 		if prec == UnlimitedPrecision && gap > max(p.Precision(), q.Precision())+1 {
-			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+			return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 		}
 		if gap > max(prec, p.Precision())+1 {
 			tail = true
@@ -1285,7 +1146,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 	target := max(adj-prec+1, c.etiny())
 	if tail {
 		if prec == UnlimitedPrecision {
-			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+			return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 		}
 		if n := exp - target + 1; n > 0 {
 			if sum.Sign() == 0 {
@@ -1353,13 +1214,10 @@ func (c Context) Log(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
-	if z.checkNaNs(x, x, log10) {
-		return z
-	}
-	if logSpecials(z, x) {
+	if c.logSpecials(z, x) {
 		return z
 	}
 	return c.finish(c.log(z, x, false))
@@ -1370,14 +1228,11 @@ func (c Context) Log10(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, log10) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
-	if logSpecials(z, x) {
+	if c.logSpecials(z, x) {
 		return z
 	}
 
@@ -1397,15 +1252,14 @@ func (c Context) Log10(z, x *Big) *Big {
 
 // logSpecials checks for special values (Inf, NaN, 0) for
 // logarithms.
-func logSpecials(z, x *Big) bool {
+func (c Context) logSpecials(z, x *Big) bool {
 	if s := x.Sign(); s <= 0 {
 		if s == 0 {
 			// log 0 = -Inf
 			z.SetInf(true)
 		} else {
 			// log -x is undefined.
-			z.Context.Conditions |= InvalidOperation
-			z.SetNaN(false)
+			c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 		}
 		return true
 	}
@@ -1433,16 +1287,9 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 		}
 	}
 
-	t := int64(x.adjusted())
-	if t < 0 {
-		t = -t - 1
-	}
-	t *= 2
-
-	if arith.Length(arith.Abs(t))-1 > c.emax() {
-		z.Context.Conditions |= Overflow | Inexact | Rounded
-		return z.SetInf(t < 0)
-	}
+	// The caller applies the requested exponent limits in finish.
+	// The reduced logarithm and the base conversion can need a wider range.
+	c.MinScale, c.MaxScale = 0, 0
 
 	// Argument reduction:
 	// Given
@@ -1450,7 +1297,7 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 	// Given
 	//    x = m * 10**n, where x ∈ ℝ
 	// Reduce x (as y) so that
-	//    1 <= y < 10
+	//    0.5 <= y < 5.01
 	// And create p so that
 	//    x = y * 10**p
 	// Compute
@@ -1544,7 +1391,7 @@ func (c Context) logSmall(z, x *Big) int64 {
 			putDec(tmp)
 
 			z.Context.Conditions |= Inexact | Rounded
-			z.SetNaN(false)
+			c.OperatingMode.setNaN(z, 0, qnan, 0)
 			return 0
 		}
 		cmp := v.Cmp(one.get())
@@ -1586,11 +1433,13 @@ func (c Context) logSmall(z, x *Big) int64 {
 		}
 	}
 
-	wctx := Context{Precision: prec + 1}
-	v = wctx.ln10Taylor(v)
-	tmp.SetMantScale(int64(k), 0)
-	maxCtx.Mul(v, v, tmp)
-	maxCtx.Add(z, z, v)
+	if k != 0 {
+		wctx := Context{Precision: prec + 1}
+		v = wctx.ln10Taylor(v)
+		tmp.SetMantScale(int64(k), 0)
+		maxCtx.Mul(v, v, tmp)
+		maxCtx.Add(z, z, v)
+	}
 
 	putDec(v)
 	putDec(tmp)
@@ -1685,23 +1534,16 @@ func sched(init, max int) []int {
 }
 
 func (c Context) logLarge(z, x *Big) int64 {
-	var p int64
-	switch {
-	// 1e+1000
-	case x.Scale() <= 0:
-		p = int64(x.Precision() - x.Scale() - 1)
-	// 0.0001
-	case x.Scale() >= x.Precision():
-		p = -int64(-x.exp - x.Precision() + 1)
-		c.Precision = int(float64(c.precision()) * 1.5)
-	// 12.345
-	default:
-		p = int64(-x.Scale() + x.Precision() - 1)
-	}
-
-	// Rescale to 1 <= x < 10
+	// Center the reduced mantissa around one. In particular, keep
+	// values immediately below one in place so the final addition
+	// does not subtract two nearly identical approximations to ln(10).
+	p := int64(x.adjusted())
 	y := new(Big).Copy(x)
-	y.exp = -(x.Precision() - 1)
+	y.exp = 1 - x.Precision()
+	if getmsd(y, 1) >= 5 {
+		y.exp--
+		p++
+	}
 
 	// Continued fraction algorithm is for log(1+x)
 	c.Sub(y, y, one.get())
@@ -1864,13 +1706,13 @@ func (c Context) mul(z, x, y *Big) *Big {
 	// NaN * NaN
 	// NaN * y
 	// x * NaN
-	if z.checkNaNs(x, y, multiplication) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
-	if (x.IsInf(0) && !y.isZero()) ||
-		(y.IsInf(0) && !x.isZero()) ||
-		(y.IsInf(0) && x.IsInf(0)) {
+	// At least one operand is infinite. Only finite operands can be
+	// tested for zero, even when both operands alias the destination.
+	if !(x.IsFinite() && x.isZero() || y.IsFinite() && y.isZero()) {
 		// ±Inf * y
 		// x * ±Inf
 		// ±Inf * ±Inf
@@ -1879,7 +1721,7 @@ func (c Context) mul(z, x, y *Big) *Big {
 
 	// 0 * ±Inf
 	// ±Inf * 0
-	return z.setNaN(InvalidOperation, qnan, mul0inf)
+	return c.OperatingMode.setNaN(z, InvalidOperation, qnan, mul0inf)
 }
 
 // Neg sets z to -x and returns z.
@@ -1891,7 +1733,7 @@ func (c Context) Neg(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if !z.invalidContext(c) && !z.checkNaNs(x, x, negation) {
+	if !c.CheckNaNs(z, x, nil) {
 		xform := x.form // copy in case z == x
 		z.copyAbs(x)
 		if !z.IsFinite() || z.compact != 0 || c.RoundingMode == ToNegativeInf {
@@ -1911,7 +1753,7 @@ func (c Context) NextMinus(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.checkNaNs(x, x, nextminus) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -1941,7 +1783,7 @@ func (c Context) NextPlus(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if z.checkNaNs(x, x, nextminus) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 
@@ -2104,22 +1946,20 @@ func (c Context) piChudnovskyBrothers(z *Big) *Big {
 
 // Pow sets z to x**y and returns z.
 func (c Context) Pow(z, x, y *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(x, y, 0) {
+	if c.CheckNaNs(z, x, y) {
 		return z
 	}
 
 	if y.Sign() == 0 {
 		if x.Sign() == 0 {
 			// 0 ** 0 is undefined.
-			z.Context.Conditions |= InvalidOperation
-			return z.SetNaN(false)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 		}
 		return z.SetUint64(1)
 	}
 	integral := y.IsInt()
 	if x.Sign() < 0 && !integral {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 	if x.Sign() == 0 || x.IsInf(0) {
 		// Only odd integer powers preserve a negative sign. A positive
@@ -2133,6 +1973,14 @@ func (c Context) Pow(z, x, y *Big) *Big {
 	}
 
 	if integral {
+		// An unscaled ±1 needs only the parity of y. A positive
+		// exponent makes y even, however many digits it represents.
+		// Keep scaled bases such as 1.00 on the usual path so that
+		// positive powers retain their preferred exponent.
+		if x.exp == 0 && x.compact == 1 {
+			neg := x.Signbit() && y.exp <= 0 && y.Int(nil).Bit(0) != 0
+			return z.SetUint64(1).SetSignbit(neg)
+		}
 		old := z.Context.Conditions
 		c.powInt(z, x, y)
 		// The finite, nonzero power may already have overflowed or
@@ -2241,7 +2089,7 @@ func (c Context) powInt(z, x, y *Big) *Big {
 		if x0.IsNaN(0) {
 			z.Context.Conditions |= x0.Context.Conditions
 			putDec(x0)
-			return z.SetNaN(false)
+			return c.OperatingMode.setNaN(z, 0, qnan, 0)
 		}
 	}
 	z.Context.Conditions |= x0.Context.Conditions
@@ -2270,7 +2118,7 @@ func (c Context) powUint64(z, x *Big, y uint64) *Big {
 		if x0.IsNaN(0) {
 			z.Context.Conditions |= x0.Context.Conditions
 			putDec(x0)
-			return z.SetNaN(false)
+			return c.OperatingMode.setNaN(z, 0, qnan, 0)
 		}
 	}
 	z.Context.Conditions |= x0.Context.Conditions
@@ -2316,14 +2164,14 @@ func (c Context) Quantize(z *Big, n int) *Big {
 	n = -n
 	if z.isSpecial() {
 		if z.form&inf != 0 {
-			return z.setNaN(InvalidOperation, qnan, quantinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantinf)
 		}
-		z.checkNaNs(z, z, quantization)
+		c.checkNaNs(z, z, nil)
 		return z
 	}
 
 	if n > c.emax() || n < c.etiny() {
-		return z.setNaN(InvalidOperation, qnan, quantminmax)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantminmax)
 	}
 
 	if z.isZero() {
@@ -2332,11 +2180,11 @@ func (c Context) Quantize(z *Big, n int) *Big {
 	}
 
 	if z.adjusted() > c.emax() {
-		return z.setNaN(InvalidOperation, qnan, quantminmax)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantminmax)
 	}
 	shift := z.exp - n
 	if z.Precision()+shift > c.precision() {
-		return z.setNaN(InvalidOperation, qnan, quantprec)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantprec)
 	}
 
 	z.exp = n
@@ -2371,11 +2219,11 @@ func (c Context) Quantize(z *Big, n int) *Big {
 		if z.exp != n {
 			if z.adjusted() > c.emax() {
 				z.Context.Conditions = prev
-				return z.setNaN(InvalidOperation, qnan, quantminmax)
+				return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantminmax)
 			}
 			if z.Precision() >= c.precision() {
 				z.Context.Conditions = prev
-				return z.setNaN(InvalidOperation, qnan, quantprec)
+				return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantprec)
 			}
 			c.shiftl(z, 1)
 			z.exp = n
@@ -2403,14 +2251,14 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		// NaN / NaN
 		// NaN / y
 		// x / NaN
-		if z.checkNaNs(x, y, division) {
+		if c.checkNaNs(z, x, y) {
 			return z
 		}
 
 		if x.form&inf != 0 {
 			if y.form&inf != 0 {
 				// ±Inf / ±Inf
-				return z.setNaN(InvalidOperation, qnan, quoinfinf)
+				return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
 			}
 			// ±Inf / y
 			return z.SetInf(sign != 0)
@@ -2423,7 +2271,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	if y.isZero() {
 		if x.isZero() {
 			// 0 / 0
-			return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+			return c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
 		}
 		// x / 0
 		z.Context.Conditions |= DivisionByZero
@@ -2467,7 +2315,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		if m == unnecessary {
 			// Match the inexact path in quo and quoBig.
 			z.Context.Conditions |= Inexact | Rounded
-			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
+			return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
 		}
 		z.setZero(sign, c.etiny())
 		z.Context.Conditions |= Subnormal | Underflow | Inexact | Rounded
@@ -2483,6 +2331,15 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	// and then to Etiny can turn a non-tie into a tie.
 	exp := max(adj-prec+1, c.etiny())
 	shift := ideal - exp
+	// A terminating ratio of nonzero uint64 coefficients needs at
+	// most 63 decimal places. Avoid padding it to the full precision
+	// only to remove the same zeros after division.
+	if xb == nil && shift > 63 {
+		if n, ok := terminatingScale(x.compact, y.compact); ok {
+			shift = n
+			exp = ideal - n
+		}
+	}
 	z.exp = exp
 	var exact bool
 	if xb == nil {
@@ -2494,7 +2351,10 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		}
 		if ok {
 			exact = z.quo(m, sx, x.form, sy, y.form)
-		} else {
+		} else if shift > 0 && prec <= arith.MaxLength {
+			exact, ok = z.quoScaled128(m, x.compact, y.compact, sign, shift)
+		}
+		if !ok {
 			xb = new(big.Int).SetUint64(x.compact)
 			yb = new(big.Int).SetUint64(y.compact)
 		}
@@ -2508,8 +2368,8 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		var r big.Int
 		exact = z.quoBig(m, xb, x.form, yb, y.form, &r)
 	}
-	if z.isSpecial() {
-		return z
+	if !exact && m == unnecessary {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
 	}
 	if exact {
 		if exp < ideal {
@@ -2536,12 +2396,35 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	return c.fix(z)
 }
 
-func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool {
-	z.form = xneg ^ yneg
-	z.compact = x / y
-	z.precision = arith.Length(z.compact)
+// quoScaled128 divides x*10^shift by y when the scaled dividend
+// exceeds a word. A false ok leaves z unchanged for the big.Int path.
+func (z *Big) quoScaled128(m RoundingMode, x, y uint64, sign form, shift int) (exact, ok bool) {
+	// A small dividend may need more than 19 zeros to reach the
+	// requested precision. Apply the excess first if it fits in a word.
+	const maxShift = arith.PowTabLen - 1
+	if shift > maxShift {
+		x, ok = arith.MulPow10(x, uint64(shift-maxShift))
+		if !ok {
+			return false, false
+		}
+		shift = maxShift
+	}
+	p, _ := arith.Pow10(uint64(shift))
+	hi, lo := bits.Mul64(x, p)
+	return z.quo128(m, hi, lo, y, sign)
+}
 
-	r := x % y
+func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool {
+	return z.finishQuo(m, x/y, x%y, y, xneg^yneg)
+}
+
+// finishQuo rounds a compact quotient q with remainder r and divisor y.
+// Both q and its possible increment must fit the compact representation.
+func (z *Big) finishQuo(m RoundingMode, q, r, y uint64, sign form) bool {
+	z.form = sign
+	z.compact = q
+	z.precision = arith.Length(q)
+
 	if r == 0 {
 		return true
 	}
@@ -2556,12 +2439,7 @@ func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool
 		rc = arith.Cmp(lo, y)
 	}
 
-	if m == unnecessary {
-		z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
-		return false
-	}
-
-	if m.needsInc(z.compact&1 != 0, rc, xneg == yneg) {
+	if m.needsInc(z.compact&1 != 0, rc, sign == 0) {
 		z.Context.Conditions |= Rounded
 		z.compact++
 
@@ -2585,12 +2463,45 @@ func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool
 	return false
 }
 
+// quo128 divides a two-word coefficient by y. If ok is false, the
+// caller must use big.Int. No output is written on that path.
+func (z *Big) quo128(m RoundingMode, hi, lo, y uint64, sign form) (exact, ok bool) {
+	if hi >= y {
+		return false, false // Div64 would overflow.
+	}
+	q, r := bits.Div64(hi, lo, y)
+	if q >= cst.Inflated-1 {
+		return false, false // The result or its increment could be the sentinel.
+	}
+	return z.finishQuo(m, q, r, y, sign), true
+}
+
 func (z *Big) quoBig(
 	m RoundingMode,
 	x *big.Int, xneg form,
 	y *big.Int, yneg form,
 	r *big.Int,
 ) bool {
+	// A rounded product often spans two words but has a compact
+	// quotient. Read both operands before writing an aliased result.
+	if y.IsUint64() && x.BitLen() <= 128 {
+		var hi uint64
+		w := x.Bits()
+		if bits.UintSize == 64 {
+			if len(w) == 2 {
+				hi = uint64(w[1])
+			}
+		} else if len(w) > 2 {
+			hi = uint64(w[2])
+			if len(w) == 4 {
+				hi |= uint64(w[3]) << 32
+			}
+		}
+		if exact, ok := z.quo128(m, hi, x.Uint64(), y.Uint64(), xneg^yneg); ok {
+			return exact
+		}
+	}
+
 	z.compact = cst.Inflated
 	z.form = xneg ^ yneg
 
@@ -2618,11 +2529,6 @@ func (z *Big) quoBig(
 		rc = arith.Cmp(rv*2, y.Uint64())
 	} else {
 		rc = r.Mul(r, cst.TwoInt).CmpAbs(y)
-	}
-
-	if m == unnecessary {
-		z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
-		return false
 	}
 
 	if m.needsInc(q.Bit(0) != 0, rc, xneg == yneg) {
@@ -2654,7 +2560,7 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 		if y.isZero() {
 			if x.isZero() {
 				// 0 / 0
-				return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+				return c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
 			}
 			// x / 0
 			z.Context.Conditions |= DivisionByZero
@@ -2667,7 +2573,7 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 		z, _ = c.quorem(z, nil, x, y)
 		z.exp = 0
 		if z.Precision() > c.precision() {
-			return z.setNaN(DivisionImpossible, qnan, quointprec)
+			return c.OperatingMode.setNaN(z, DivisionImpossible, qnan, quointprec)
 		}
 		return c.fix(z)
 	}
@@ -2675,14 +2581,14 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
-	if z.checkNaNs(x, y, division) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
 	if x.form&inf != 0 {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
-			return z.setNaN(InvalidOperation, qnan, quoinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
 		}
 		// ±Inf / y
 		return z.SetInf(sign != 0)
@@ -2708,8 +2614,9 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		if y.isZero() {
 			if x.isZero() {
 				// 0 / 0
-				z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
-				r.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+				c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
+				c.OperatingMode.setNaN(r, InvalidOperation|DivisionUndefined, qnan, quo00)
+				return z, r
 			}
 			// x / 0
 			z.Context.Conditions |= DivisionByZero
@@ -2728,15 +2635,21 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
-	if z.checkNaNs(x, y, division) {
-		return z, r.Set(z)
+	// Either input may alias z. Capture the signal before quieting it.
+	signaling := x.IsNaN(-1) || y.IsNaN(-1)
+	if c.checkNaNs(z, x, y) {
+		if signaling {
+			r.Context.Conditions |= InvalidOperation
+		}
+		return z, r.Copy(z)
 	}
 
 	if x.form&inf != 0 {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
-			z.setNaN(InvalidOperation, qnan, quoinfinf)
-			return z, r.Set(z)
+			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
+			r.Context.Conditions |= InvalidOperation
+			return z, r.Copy(z)
 		}
 		// ±Inf / y
 		return z.SetInf(sign != 0), r.SetInf(x.form&signbit != 0)
@@ -2754,10 +2667,10 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 
 	if x.adjusted()-y.adjusted() > zp {
 		if z0 != nil {
-			z0.setNaN(DivisionImpossible, qnan, quorem_)
+			c.OperatingMode.setNaN(z0, DivisionImpossible, qnan, quorem_)
 		}
 		if z1 != nil {
-			z1.setNaN(DivisionImpossible, qnan, quorem_)
+			c.OperatingMode.setNaN(z1, DivisionImpossible, qnan, quorem_)
 		}
 		return z0, z1
 	}
@@ -2889,7 +2802,7 @@ func (c Context) Reduce(z *Big) *Big {
 func (c Context) reduceTo(z *Big, limit int) *Big {
 	if z.isSpecial() {
 		// Same semantics as plus(z), i.e. z+0.
-		z.checkNaNs(z, z, reduction)
+		c.checkNaNs(z, z, nil)
 		return z
 	}
 
@@ -2971,10 +2884,10 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		if y.isZero() {
 			if x.isZero() {
 				// 0 / 0
-				return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
+				return c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
 			}
 			// x / 0
-			return z.setNaN(InvalidOperation, qnan, remx0)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, remx0)
 		}
 		if x.isZero() {
 			// 0 / y
@@ -2989,7 +2902,7 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		z.exp = exp
 		tmp.exp = 0
 		if tmp.Precision() > c.precision() {
-			return z.setNaN(DivisionImpossible, qnan, quointprec)
+			return c.OperatingMode.setNaN(z, DivisionImpossible, qnan, quointprec)
 		}
 		return c.finish(z)
 	}
@@ -2997,17 +2910,17 @@ func (c Context) Rem(z, x, y *Big) *Big {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
-	if z.checkNaNs(x, y, division) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
 	if x.form&inf != 0 {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
-			return z.setNaN(InvalidOperation, qnan, quoinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
 		}
 		// ±Inf / y
-		return z.setNaN(InvalidOperation, qnan, reminfy)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, reminfy)
 	}
 	// x / ±Inf
 	return c.Set(z, x)
@@ -3062,11 +2975,8 @@ func (c Context) round(z *Big) *Big {
 
 // RoundToInt rounds z down to an integral value.
 func (c Context) RoundToInt(z *Big) *Big {
-	if z.invalidContext(c) {
+	if c.CheckNaNs(z, z, nil) {
 		return z
-	}
-	if z.IsNaN(-1) {
-		return z.setNaN(InvalidOperation, qnan|z.form&signbit, z.Payload())
 	}
 	if z.isSpecial() || z.exp >= 0 {
 		return z
@@ -3127,7 +3037,7 @@ func (c Context) shiftr(z *Big, n uint64) bool {
 // Sqrt sets z to the square root of x and returns z.
 // Square root always rounds to nearest, ties to even.
 func (c Context) Sqrt(z, x *Big) *Big {
-	if z.invalidContext(c) || z.checkNaNs(x, nil, 0) {
+	if c.CheckNaNs(z, x, nil) {
 		return z
 	}
 	ideal := x.exp >> 1
@@ -3135,8 +3045,7 @@ func (c Context) Sqrt(z, x *Big) *Big {
 		return c.fix(z.setZero(x.form, ideal))
 	}
 	if x.Signbit() {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
+		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 	if x.IsInf(+1) {
 		return z.SetInf(false)
@@ -3174,7 +3083,7 @@ func (c Context) Sqrt(z, x *Big) *Big {
 		return z.SetBigMantScale(&root, -ideal)
 	}
 	if c.precision() == UnlimitedPrecision {
-		return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 
 	z.Context.Conditions |= Rounded
@@ -3250,15 +3159,33 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 // SetString sets z to the value of s, returning z and a bool
 // indicating success.
 //
-// See Big.SetString for valid formats.
+// See Big.SetString for valid formats. In GDA mode a NaN literal
+// must use NaN or sNaN and its payload, excluding leading zeros,
+// must fit the context precision. Otherwise ConversionSyntax is set.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
 	if _, ok := z.SetString(s); !ok {
 		return nil, false
+	}
+	if c.OperatingMode == GDA && z.IsNaN(0) {
+		// Big.SetString also accepts the extended qNaN spelling.
+		if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+			s = s[1:]
+		}
+		explicitQuiet := len(s) > 0 && (s[0] == 'q' || s[0] == 'Q')
+		limit, fits := arith.Pow10(uint64(c.precision()))
+		if explicitQuiet || (fits && uint64(z.Payload()) >= limit) {
+			z.SetNaN(false)
+			z.Context.Conditions |= ConversionSyntax
+		}
 	}
 	return c.finish(z), true
 }
 
 // Sin returns the sine, in radians, of x.
+//
+// Argument reduction signals InvalidOperation and InsufficientStorage
+// if the positive exponent exceeds 8192, the input precision, and the
+// requested precision.
 //
 // Range:
 //     Input: all real numbers
@@ -3268,128 +3195,7 @@ func (c Context) SetString(z *Big, s string) (*Big, bool) {
 //     Sin(NaN) = NaN
 //     Sin(Inf) = NaN
 func (c Context) Sin(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, sin) {
-		return z
-	}
-
-	if !x.IsFinite() {
-		// sin(inf) = NaN
-		// sin(NaN) = NaN
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	if x.isZero() {
-		// sin(±0) = ±0
-		return z.setZero(x.form&signbit, 0)
-	}
-
-	if x.adjusted() < -1 {
-		return c.smallAngle(z, x, false)
-	}
-
-	// Sin(x) = Cos(pi/2 - x)
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-	pi2 := ctx.pi2(getDec(ctx))
-	ctx.Cos(z, ctx.Sub(z, pi2, x))
-	putDec(pi2)
-
-	return c.finish(z)
-}
-
-// smallAngle evaluates sin(x) or tan(x) directly for |x| < 0.1.
-// Subtracting x from pi/2 or 1 from sec(x)^2 loses significant
-// digits near zero.
-func (c Context) smallAngle(z, x *Big, tangent bool) *Big {
-	// When the cubic correction lies beyond both the input and
-	// output digits, only its sign matters for rounding and ties.
-	digits := max(x.Precision(), c.precision())
-	if x.adjusted() < -(digits/2 + 2) {
-		delta := New(1, digits+2-x.adjusted())
-		sign := x.form
-		if !tangent {
-			sign ^= signbit
-		}
-		z.form = c.add(z, x, x.form, delta, sign)
-		return c.finishAngle(z)
-	}
-
-	// A higher-order correction can be lost even when the cubic
-	// term survives. Retry if a perturbation of the last two working
-	// digits could change the rounded value or subnormal status.
-	for p := digits + 2*defaultExtraPrecision; p <= MaxPrecision; p *= 2 {
-		ctx := Context{Precision: p}
-		var sum, lo, hi Big
-		ctx.angleSeries(&sum, x, tangent)
-		if !sum.IsFinite() {
-			return z.setNaN(InvalidOperation, qnan, sin)
-		}
-		delta := New(1, p-3-sum.adjusted())
-		c.finishAngle(ctx.Sub(&lo, &sum, delta))
-		c.finishAngle(ctx.Add(&hi, &sum, delta))
-		if lo.Cmp(&hi) == 0 && lo.Context.Conditions == hi.Context.Conditions {
-			z.Context.Conditions |= lo.Context.Conditions
-			return z.Copy(&lo)
-		}
-	}
-	return z.setNaN(InvalidOperation|InsufficientStorage, qnan, sin)
-}
-
-// angleSeries evaluates sin(x) = x - x^3/3! + x^5/5! - ... with
-// intermediate powers outside the caller's scale limits.
-func (ctx Context) angleSeries(sum, x *Big, tangent bool) {
-	var term, x2, divisor Big
-	ctx.Mul(&x2, x, x)
-	x2.CopyNeg(&x2)
-	term.Copy(x)
-	sum.Copy(x)
-	for n := uint64(2); ; n += 2 {
-		ctx.Mul(&term, &term, &x2)
-		ctx.Quo(&term, &term, divisor.SetUint64(n*(n+1)))
-		ctx.Add(sum, sum, &term)
-		if !term.IsFinite() || term.isZero() || term.adjusted() < sum.adjusted()-ctx.Precision {
-			break
-		}
-	}
-	if tangent {
-		ctx.Quo(sum, sum, ctx.Cos(&x2, x))
-	}
-}
-
-// finishAngle rounds a nonzero small-angle result once. For subnormals
-// the unit in the last place is fixed, even across a carry.
-func (c Context) finishAngle(z *Big) *Big {
-	z.Context.Conditions |= Inexact | Rounded
-	if z.adjusted() >= c.emin() {
-		return c.round(z)
-	}
-
-	tiny := c.etiny()
-	z.Context.Conditions |= Subnormal | Underflow
-	if z.adjusted() < tiny {
-		// Distinguish the two sides of half a unit before discarding
-		// the entire coefficient. This also avoids a huge divisor.
-		cmp := z.CmpAbs(New(5, 1-tiny))
-		if c.RoundingMode.needsInc(false, cmp, !z.Signbit()) {
-			return z.setTriple(1, z.form, tiny)
-		}
-		z.Context.Conditions |= Clamped
-		return z.setZero(z.form, tiny)
-	}
-
-	c.Quantize(z, -tiny)
-	if z.exp > tiny {
-		c.shiftl(z, 1)
-		z.exp = tiny
-	}
-	return z
+	return c.trig(z, x, trigSin)
 }
 
 // Sub sets z to x - y and returns z.
@@ -3410,7 +3216,7 @@ func (c Context) Sub(z, x, y *Big) *Big {
 	// NaN - NaN
 	// NaN - y
 	// x - NaN
-	if z.checkNaNs(x, y, subtraction) {
+	if c.checkNaNs(z, x, y) {
 		return z
 	}
 
@@ -3418,7 +3224,7 @@ func (c Context) Sub(z, x, y *Big) *Big {
 		if y.form&inf != 0 && (x.form&signbit == y.form&signbit) {
 			// -Inf - -Inf
 			// -Inf - -Inf
-			return z.setNaN(InvalidOperation, qnan, subinfinf)
+			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, subinfinf)
 		}
 		// ±Inf - y
 		// -Inf - +Inf
@@ -3431,131 +3237,17 @@ func (c Context) Sub(z, x, y *Big) *Big {
 
 // Tan returns the tangent, in radians, of x.
 //
+// Argument reduction signals InvalidOperation and InsufficientStorage
+// if the positive exponent exceeds 8192, the input precision, and the
+// requested precision.
+//
 // Range:
-//     Input: -pi/2 <= x <= pi/2
+//     Input: all real numbers
 //     Output: all real numbers
 //
 // Special cases:
 //     Tan(NaN) = NaN
 //     Tan(±Inf) = NaN
 func (c Context) Tan(z, x *Big) *Big {
-	if debug {
-		x.validate()
-	}
-	if z.invalidContext(c) {
-		return z
-	}
-	if z.checkNaNs(x, x, sin) {
-		return z
-	}
-
-	if !x.IsFinite() {
-		// tan(NaN) = NaN
-		// tan(inf) = NaN
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	if x.isZero() {
-		return z.setZero(x.form&signbit, 0)
-	}
-	if x.adjusted() < -1 {
-		return c.smallAngle(z, x, true)
-	}
-
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
-	// Argument reduction writes z. Preserve the original angle for
-	// both reduction and the precision adjustment near pi/2.
-	if z == x {
-		x = getDec(ctx).Copy(x)
-		defer putDec(x)
-	}
-	x0, ok := ctx.prepTan(z, x)
-	if !ok {
-		z.Context.Conditions |= InvalidOperation
-		return z.SetNaN(false)
-	}
-
-	// tan(x) = sign(x)*sqrt(1/cos(x)^2-1)
-
-	// tangent has an asymptote at pi/2 and we'll need more
-	// precision as we get closer the reason we need it is as we
-	// approach pi/2 is due to the squaring portion, it will
-	// cause the small value of Cosine to be come extremely
-	// small. we COULD fix it by simply doubling the precision,
-	// however, when the precision gets larger it will be
-	// a significant impact to performance, instead we'll only
-	// add the extra precision when we need it by using the
-	// difference to see how much extra precision we need we'll
-	// speed things up by only using a quick compare to see if we
-	// need to do a deeper inspection.
-	tctx := ctx.dup()
-	tmp := getDec(tctx)
-	defer putDec(tmp)
-
-	if x.CmpAbs(onePtFour.get()) >= 0 {
-		if x.Signbit() {
-			ctx.Add(tmp, x, ctx.pi2(tmp))
-		} else {
-			ctx.Sub(tmp, x, ctx.pi2(tmp))
-		}
-		tctx.Precision += tmp.Scale() - tmp.Precision()
-	}
-
-	tctx.Cos(tmp, x0)
-	ctx.Mul(tmp, tmp, tmp)
-	ctx.Quo(tmp, one.get(), tmp)
-	ctx.Sub(tmp, tmp, one.get())
-	tctx.Sqrt(tmp, tmp)
-	if x0.Signbit() {
-		tmp.CopyNeg(tmp)
-	}
-	ctx.Precision -= defaultExtraPrecision
-	return ctx.Set(z, tmp)
-}
-
-func (c Context) prepTan(z, x *Big) (*Big, bool) {
-	if pi2 := c.pi2(z); x.CmpAbs(pi2) >= 0 {
-		// For tan to work correctly the input must be in (-2pi,
-		// 2pi)
-		if x.Signbit() {
-			c.Add(z, x, pi2)
-		} else {
-			c.Sub(z, x, pi2)
-		}
-
-		var tmp Big
-		c.QuoInt(z, z, c.pi(&tmp))
-		if x.Signbit() {
-			c.Sub(z, z, one.get())
-		} else {
-			c.Add(z, z, one.get())
-		}
-
-		v, ok := z.Int64()
-		if !ok {
-			return nil, false
-		}
-		uv := arith.Abs(v)
-
-		// Adjust so we have ceil(v/10) + ctx.Precision, but check for overflows.
-		// 1+((v-1)/10) will be widly incorrect for v == 0, but x/y = 0 iff
-		// x = 0 and y != 0. In this case, -2pi <= x >= 2pi, so we're fine.
-		prec, carry := bits.Add64(1+((uv-1)/10), uint64(c.Precision), 0)
-		if carry != 0 || prec > arith.MaxInt {
-			return nil, false
-		}
-		pctx := Context{Precision: int(prec)}
-
-		pctx.Mul(z, pctx.pi(&tmp), z)
-
-		c.Precision = c.precision() + 1
-		// so toRemove = m*Pi so |x-toRemove| < Pi/2
-		c.Sub(z, x, z)
-	} else {
-		z.Copy(x)
-	}
-	return z, true
+	return c.trig(z, x, trigTan)
 }

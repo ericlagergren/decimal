@@ -19,6 +19,10 @@ func TestPowerRounding(t *testing.T) {
 		{"4", "0.5", "2.00", 3, ToNearestEven, rounded},
 		{"2", "0.5", "1.42", 3, ToPositiveInf, rounded},
 		{"1.5625", "0.5", "1.3", 2, ToNearestAway, rounded},
+		// 35^33 starts with 900006. The nonzero tail matters even
+		// when the first several discarded digits are zero.
+		{"35", "33", "1E+51", 1, AwayFromZero, rounded},
+		{"35", "33", "9E+50", 1, ToZero, rounded},
 		{"1123.32456", "8", "2.53537401E+24", 9, ToNearestAway, rounded},
 		{"-18861647", "99794587", "-4.28957459E+726063462", 9, ToNearestAway, rounded},
 	} {
