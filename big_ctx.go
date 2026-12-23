@@ -1204,44 +1204,113 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 	if p.CmpAbs(q) < 0 {
 		p, q = q, p
 	}
-	if q.isZero() {
-		return c.finish(z.CopyAbs(p))
+	if p.isZero() {
+		return c.fix(z.setZero(0, min(p.exp, q.exp)))
 	}
 
-	// Factor out a common power of ten so the larger magnitude
-	// lies in [1, 10). Only the final result needs to fit in c.
-	scale := p.adjusted()
-	ideal := min(p.exp, q.exp)
-	digits := max(p.Precision(), c.precision())
-	if scale-q.adjusted() > digits+1 {
-		// The correction to |p| is positive and too small to
-		// affect any digit except through rounding.
-		return c.Add(z, z.CopyAbs(p), New(1, digits+2-scale))
+	// Work on integer coefficients at a common exponent. The sum of
+	// squares can be out of range even when its root is representable.
+	coeff := func(a *big.Int, x *Big) {
+		if x.isCompact() {
+			a.SetUint64(x.compact)
+		} else {
+			a.Set(&x.unscaled)
+		}
+	}
+	prec, exp := c.precision(), p.exp
+	var root, sum, tmp big.Int
+	coeff(&root, p)
+	tail := false
+	if !q.isZero() {
+		gap := p.adjusted() - q.adjusted()
+		// For a sufficiently large gap, the positive correction is
+		// smaller than both the guard digit and the last digit of p.
+		// With unlimited precision the analogous test proves that, at
+		// q's exponent, the sum lies strictly between adjacent squares.
+		if prec == UnlimitedPrecision && gap > max(p.Precision(), q.Precision())+1 {
+			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+		}
+		if gap > max(prec, p.Precision())+1 {
+			tail = true
+		} else {
+			exp = min(p.exp, q.exp)
+			coeff(&tmp, q)
+			arith.MulBigPow10(&root, &root, uint64(p.exp-exp))
+			arith.MulBigPow10(&tmp, &tmp, uint64(q.exp-exp))
+			sum.Mul(&root, &root)
+			sum.Add(&sum, tmp.Mul(&tmp, &tmp))
+			root.Sqrt(&sum)
+			tail = tmp.Mul(&root, &root).Cmp(&sum) != 0
+		}
 	}
 
-	ctx := Context{Precision: c.precision() + defaultExtraPrecision}
-	p0 := getDec(ctx).Copy(p)
-	q0 := getDec(ctx).Copy(q)
-	p0.exp -= scale
-	q0.exp -= scale
-	ctx.Mul(p0, p0, p0)
-	ctx.Mul(q0, q0, q0)
-	ctx.Sqrt(p0, ctx.Add(p0, p0, q0))
-	z.Copy(p0)
-	z.Context.Conditions |= p0.Context.Conditions | q0.Context.Conditions
-	putDec(q0)
-	putDec(p0)
-	if !z.IsFinite() {
-		return z
+	// Keep one guard digit and remember whether any later digit
+	// is nonzero, so a near tie cannot become an exact tie.
+	adj := exp + arith.BigLength(&root) - 1
+	target := max(adj-prec+1, c.etiny())
+	if tail {
+		if prec == UnlimitedPrecision {
+			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+		}
+		if n := exp - target + 1; n > 0 {
+			if sum.Sign() == 0 {
+				arith.MulBigPow10(&root, &root, uint64(n))
+			} else {
+				arith.MulBigPow10(&sum, &sum, 2*uint64(n))
+				root.Sqrt(&sum)
+			}
+			exp -= n
+		}
 	}
-	z.exp += scale
 
-	// Keep the preferred exponent of an exact root when it fits.
-	if n := min(z.exp-ideal, c.precision()-z.Precision()); n > 0 {
-		c.shiftl(z, uint64(n))
-		z.exp -= n
+	if adj < c.emin() {
+		z.Context.Conditions |= Subnormal
 	}
-	return c.finish(z)
+	if shift := target - exp; shift > 0 {
+		z.Context.Conditions |= Rounded
+		cmp := -1
+		if adj < target-1 {
+			// Avoid constructing a power of ten for a distant underflow.
+			root.SetUint64(0)
+			tail = true
+		} else {
+			divisor := arith.BigPow10(uint64(shift))
+			root.QuoRem(&root, divisor, &tmp)
+			cmp = tmp.Lsh(&tmp, 1).Cmp(divisor)
+			if cmp == 0 && tail {
+				cmp = 1
+			}
+			tail = tail || tmp.Sign() != 0
+		}
+		exp = target
+		if tail {
+			z.Context.Conditions |= Inexact
+			if c.RoundingMode.needsInc(root.Bit(0) != 0, cmp, true) {
+				root.Add(&root, cst.OneInt)
+				if arith.BigLength(&root) > prec {
+					root.Quo(&root, cst.TenInt)
+					exp++
+				}
+			}
+			if adj < c.emin() {
+				z.Context.Conditions |= Underflow
+				if root.Sign() == 0 {
+					z.Context.Conditions |= Clamped
+				}
+			}
+		}
+	}
+
+	// A carry during rounding can itself cause overflow.
+	if exp+arith.BigLength(&root)-1 > c.emax() {
+		z.Context.Conditions |= Overflow | Inexact | Rounded
+		if prec == UnlimitedPrecision || (c.RoundingMode != ToZero && c.RoundingMode != ToNegativeInf) {
+			return z.SetInf(false)
+		}
+		maxfor(&root, prec, +1)
+		exp = c.etop()
+	}
+	return z.SetBigMantScale(&root, -exp)
 }
 
 // Log sets z to the natural logarithm of x and returns z.
