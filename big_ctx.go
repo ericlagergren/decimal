@@ -1408,16 +1408,9 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 		}
 	}
 
-	t := int64(x.adjusted())
-	if t < 0 {
-		t = -t - 1
-	}
-	t *= 2
-
-	if arith.Length(arith.Abs(t))-1 > c.emax() {
-		z.Context.Conditions |= Overflow | Inexact | Rounded
-		return z.SetInf(t < 0)
-	}
+	// The caller applies the requested exponent limits in finish.
+	// The reduced logarithm and the base conversion can need a wider range.
+	c.MinScale, c.MaxScale = 0, 0
 
 	// Argument reduction:
 	// Given
@@ -1425,7 +1418,7 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 	// Given
 	//    x = m * 10**n, where x ∈ ℝ
 	// Reduce x (as y) so that
-	//    1 <= y < 10
+	//    0.5 <= y < 5.01
 	// And create p so that
 	//    x = y * 10**p
 	// Compute
@@ -1561,11 +1554,13 @@ func (c Context) logSmall(z, x *Big) int64 {
 		}
 	}
 
-	wctx := Context{Precision: prec + 1}
-	v = wctx.ln10Taylor(v)
-	tmp.SetMantScale(int64(k), 0)
-	maxCtx.Mul(v, v, tmp)
-	maxCtx.Add(z, z, v)
+	if k != 0 {
+		wctx := Context{Precision: prec + 1}
+		v = wctx.ln10Taylor(v)
+		tmp.SetMantScale(int64(k), 0)
+		maxCtx.Mul(v, v, tmp)
+		maxCtx.Add(z, z, v)
+	}
 
 	putDec(v)
 	putDec(tmp)
@@ -1660,23 +1655,16 @@ func sched(init, max int) []int {
 }
 
 func (c Context) logLarge(z, x *Big) int64 {
-	var p int64
-	switch {
-	// 1e+1000
-	case x.Scale() <= 0:
-		p = int64(x.Precision() - x.Scale() - 1)
-	// 0.0001
-	case x.Scale() >= x.Precision():
-		p = -int64(-x.exp - x.Precision() + 1)
-		c.Precision = int(float64(c.precision()) * 1.5)
-	// 12.345
-	default:
-		p = int64(-x.Scale() + x.Precision() - 1)
-	}
-
-	// Rescale to 1 <= x < 10
+	// Center the reduced mantissa around one. In particular, keep
+	// values immediately below one in place so the final addition
+	// does not subtract two nearly identical approximations to ln(10).
+	p := int64(x.adjusted())
 	y := new(Big).Copy(x)
-	y.exp = -(x.Precision() - 1)
+	y.exp = 1 - x.Precision()
+	if getmsd(y, 1) >= 5 {
+		y.exp--
+		p++
+	}
 
 	// Continued fraction algorithm is for log(1+x)
 	c.Sub(y, y, one.get())
