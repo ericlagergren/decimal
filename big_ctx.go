@@ -1734,9 +1734,9 @@ func (c Context) mul(z, x, y *Big) *Big {
 		return z
 	}
 
-	if (x.IsInf(0) && !y.isZero()) ||
-		(y.IsInf(0) && !x.isZero()) ||
-		(y.IsInf(0) && x.IsInf(0)) {
+	// At least one operand is infinite. Only finite operands can be
+	// tested for zero, even when both operands alias the destination.
+	if !(x.IsFinite() && x.isZero() || y.IsFinite() && y.isZero()) {
 		// ±Inf * y
 		// x * ±Inf
 		// ±Inf * ±Inf
@@ -1999,6 +1999,14 @@ func (c Context) Pow(z, x, y *Big) *Big {
 	}
 
 	if integral {
+		// An unscaled ±1 needs only the parity of y. A positive
+		// exponent makes y even, however many digits it represents.
+		// Keep scaled bases such as 1.00 on the usual path so that
+		// positive powers retain their preferred exponent.
+		if x.exp == 0 && x.compact == 1 {
+			neg := x.Signbit() && y.exp <= 0 && y.Int(nil).Bit(0) != 0
+			return z.SetUint64(1).SetSignbit(neg)
+		}
 		old := z.Context.Conditions
 		c.powInt(z, x, y)
 		// The finite, nonzero power may already have overflowed or
