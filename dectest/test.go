@@ -115,6 +115,8 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpOr:         Context.Or,
 	OpPower:      Context.Pow,
 	OpRemainder:  Context.Rem,
+	OpRotate:     Context.Rotate,
+	OpShift:      Context.Shift,
 	OpSubtract:   Context.Sub,
 	OpXor:        Context.Xor,
 }
