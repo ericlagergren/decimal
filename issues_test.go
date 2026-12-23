@@ -3,6 +3,7 @@ package decimal
 import (
 	"math"
 	"math/big"
+	"os"
 	"testing"
 )
 
@@ -151,19 +152,31 @@ got   : %s
 }
 
 func TestIssue69(t *testing.T) {
-	maxSqrt := uint64(4294967295)
-	if testing.Short() {
-		maxSqrt = 1e6
-	}
-	for i := uint64(1); i <= maxSqrt; i++ {
+	check := func(i uint64) {
 		var x Big
 		x.SetUint64(i * i)
 		var ctx Context
-		if v, ok := ctx.Sqrt(&x, &x).Uint64(); !ok || v != i {
-			t.Fatalf(`Sqrt(%d)
-wanted: %d (0)
-got   : %d (%d)
-`, i*i, i, v, -x.Scale())
+		ctx.Sqrt(&x, &x)
+		if v, ok := x.Uint64(); !ok || v != i || !x.IsInt() {
+			t.Fatalf("Sqrt(%d) = %s, want %d", i*i, &x, i)
+		}
+	}
+	// Cover changes in binary and decimal length, plus regularly spaced
+	// roots across the full range of squares that fit in a uint64.
+	for _, base := range []uint64{2, 10} {
+		for i := uint64(1); i <= math.MaxUint32; i *= base {
+			check(i - 1)
+			check(i)
+			check(i + 1)
+		}
+	}
+	for i := uint64(0); i <= 1024; i++ {
+		check(i * math.MaxUint32 / 1024)
+	}
+
+	if !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1" {
+		for i := uint64(1); i <= math.MaxUint32; i++ {
+			check(i)
 		}
 	}
 }
