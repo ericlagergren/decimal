@@ -883,6 +883,9 @@ func (c Context) E(z *Big) *Big {
 
 	ctx := c
 	ctx.Precision += 5
+	// With upward rounding, even a vanishing positive term would
+	// advance the sum by one ulp and prevent convergence.
+	ctx.RoundingMode = ToNearestEven
 	for i := uint64(2); sum.Cmp(prev) != 0; i++ {
 		// Use term as our intermediate storage for our
 		// factorial. SetUint64 should be marginally faster than
