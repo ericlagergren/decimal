@@ -90,6 +90,7 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 	OpExp:        Context.Exp,
 	OpInvert:     Context.Invert,
 	OpLog10:      Context.Log10,
+	OpLogB:       Context.LogB,
 	OpLn:         Context.Log,
 	OpMinus:      Context.Neg,
 	OpPlus:       Context.Plus,
@@ -120,6 +121,7 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpRemainderNear: Context.RemNear,
 	OpRotate:        Context.Rotate,
 	OpShift:         Context.Shift,
+	OpScaleB:        Context.ScaleB,
 	OpSubtract:      Context.Sub,
 	OpXor:           Context.Xor,
 }

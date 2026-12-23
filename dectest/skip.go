@@ -169,9 +169,6 @@ var skip = map[string]struct{}{
 	"powx4010": {},
 	"powx4012": {},
 	"powx4014": {},
-	"scbx164":  {},
-	"scbx165":  {},
-	"scbx166":  {},
 	/* skipped for decNumber, too */
 	"powx4302": {},
 	"powx4303": {},
