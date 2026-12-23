@@ -2586,8 +2586,25 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 	if x.isCompact() && y.isCompact() {
 		shift := x.exp - y.exp
 		if shift > 0 {
-			if sx, ok := arith.MulPow10(x.compact, uint64(shift)); ok {
-				return m.quorem(z0, z1, sx, x.form, y.compact, y.form)
+			if p, ok := arith.Pow10(uint64(shift)); ok {
+				hi, lo := bits.Mul64(x.compact, p)
+				if hi == 0 {
+					return m.quorem(z0, z1, lo, x.form, y.compact, y.form)
+				}
+				// Div64 requires the quotient to fit in a word. Read
+				// both inputs before writing either aliased output.
+				if hi < y.compact {
+					q, r := bits.Div64(hi, lo, y.compact)
+					xsign, qsign, exp := x.form, x.form^y.form, y.exp
+					if z0 != nil {
+						// SetUint64 also handles the reserved compact value.
+						z0.SetUint64(q).form = qsign
+					}
+					if z1 != nil {
+						z1.setTriple(r, xsign, exp)
+					}
+					return z0, z1
+				}
 			}
 			xb := z.unscaled.SetUint64(x.compact)
 			xb = arith.MulBigPow10(xb, xb, uint64(shift))
