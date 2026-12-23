@@ -1942,6 +1942,22 @@ func (c Context) piChudnovskyBrothers(z *Big) *Big {
 	return c.finish(z)
 }
 
+// Plus sets z to +x and returns z. A negative zero becomes positive
+// unless rounding toward negative infinity. A signaling NaN is quieted
+// and raises InvalidOperation. Use Set to preserve these input forms.
+func (c Context) Plus(z, x *Big) *Big {
+	// Unary plus adds positive zero at the operand's exponent. Avoid
+	// adding a zero limb to finite nonzero coefficients. In particular,
+	// a negative value that rounds to zero must retain its sign.
+	if x.IsFinite() && !x.isZero() {
+		if z.invalidContext(c) {
+			return z
+		}
+		return c.Set(z, x)
+	}
+	return c.Add(z, new(Big).setZero(0, x.exp), x)
+}
+
 // TODO(eric): (c Context) Pow(z, x, y, m *Big) *Big
 
 // Pow sets z to x**y and returns z.
