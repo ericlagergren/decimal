@@ -42,3 +42,14 @@ For zero divided by zero, decTest names Division_undefined. The package
 records both DivisionUndefined and the corresponding InvalidOperation
 signal. The runner requires exactly those flags and retains the original
 fixture text in failure messages.
+
+## Mathematical function limits
+
+The external runner selects Context.DecNumberLimits to match the range
+checks in decNumber 3.68 for Exp, Log, Log10 and Pow. Precision and both
+exponent magnitudes must be below one million. Integral powers from
+-1999999997 through 999999999 use the ordinary range. These limits
+account for 22 exceptional cases in version 2.62. The default Go context
+retains its wider range. TestDecNumberMathLimits checks both behaviors.
+
+See https://speleotrove.com/decimal/decnumber.pdf (pp. 34 and 38).

@@ -738,7 +738,7 @@ func (c Context) Exp(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if c.CheckNaNs(z, x, nil) {
+	if c.CheckNaNs(z, x, nil) || c.checkMathLimits(z, x, nil) {
 		return z
 	}
 
@@ -1221,7 +1221,7 @@ func (c Context) Log(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if c.CheckNaNs(z, x, nil) {
+	if c.CheckNaNs(z, x, nil) || c.checkMathLimits(z, x, nil) {
 		return z
 	}
 	if c.logSpecials(z, x) {
@@ -1235,7 +1235,7 @@ func (c Context) Log10(z, x *Big) *Big {
 	if debug {
 		x.validate()
 	}
-	if c.CheckNaNs(z, x, nil) {
+	if c.CheckNaNs(z, x, nil) || c.checkMathLimits(z, x, nil) {
 		return z
 	}
 
@@ -1969,7 +1969,7 @@ func (c Context) Plus(z, x *Big) *Big {
 
 // Pow sets z to x**y and returns z.
 func (c Context) Pow(z, x, y *Big) *Big {
-	if c.CheckNaNs(z, x, y) {
+	if c.CheckNaNs(z, x, y) || c.checkMathLimits(z, x, y) {
 		return z
 	}
 

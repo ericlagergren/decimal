@@ -67,6 +67,11 @@ type Context struct {
 	// MinScaleSet and MaxScaleSet distinguish an explicit zero bound
 	// from the default. Nonzero bounds are always in effect.
 	MinScaleSet, MaxScaleSet bool
+
+	// DecNumberLimits enables the decNumber range restrictions on
+	// Exp, Log, Log10 and Pow for applications requiring compatibility
+	// with that implementation. The default uses the full Go range.
+	DecNumberLimits bool
 }
 
 // dup returns the Context, but with a non-zero Precision.
