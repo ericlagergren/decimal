@@ -823,7 +823,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	var (
 		hash    = s.Flag('#')
 		dash    = s.Flag('-')
-		lpZero  = s.Flag('0')
+		lpZero  = s.Flag('0') && !dash
 		lpSpace = width != noWidth && !dash && !lpZero
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
@@ -872,18 +872,17 @@ func (x *Big) Format(s fmt.State, c rune) {
 	case 'e', 'E':
 		f.format(x, sci, byte(c))
 	case 'f', 'F':
-		if !hasPrec {
-			prec = 0
-		} else {
-			// %f's precision means "number of digits after the radix"
-			if x.exp > 0 {
-				f.prec += (x.exp + x.Precision())
+		if hasPrec && x.IsFinite() {
+			// %f counts places after the radix. If the last retained
+			// digit is an implicit zero, compare x to half that unit.
+			if adj := x.exp + x.Precision(); adj > -prec {
+				f.prec += adj
+			} else if !x.isZero() && x.Context.RoundingMode.needsInc(false, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
+				f.writeSign(x.Signbit())
+				f.formatPlain([]byte{'1'}, -prec)
+				break
 			} else {
-				if adj := x.exp + x.Precision(); adj > -f.prec {
-					f.prec += adj
-				} else {
-					f.prec = -f.prec
-				}
+				f.prec = -prec
 			}
 		}
 
@@ -931,12 +930,21 @@ func (x *Big) Format(s fmt.State, c rune) {
 		return
 	}
 
+	var formatted string
+	if tmpbuf {
+		formatted = f.w.(*strings.Builder).String()
+	}
+
 	// Need padding out to width.
 	if f.n < int64(width) {
 		switch pad := int64(width) - f.n; {
 		case dash:
 			io.CopyN(s, spaceReader{}, pad)
 		case lpZero:
+			if len(formatted) > 0 && strings.IndexByte("+- ", formatted[0]) >= 0 {
+				io.WriteString(s, formatted[:1])
+				formatted = formatted[1:]
+			}
 			io.CopyN(s, zeroReader{}, pad)
 		case lpSpace:
 			io.CopyN(s, spaceReader{}, pad)
@@ -944,8 +952,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	}
 
 	if tmpbuf {
-		// fmt's internal state type implements stringWriter I think.
-		io.WriteString(s, f.w.(*strings.Builder).String())
+		io.WriteString(s, formatted)
 	}
 }
 

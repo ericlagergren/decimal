@@ -32,37 +32,19 @@ func roundString(b []byte, mode RoundingMode, pos bool, prec int) []byte {
 		return b[:prec]
 	}
 
-	b = b[:prec+1]
+	// Compare all discarded digits to half a unit in the last place.
+	// A leading 5 is an exact tie only if the suffix is all zeros.
+	cmp := int(b[prec]) - '5'
+	if cmp == 0 && !allZeros(b[prec+1:]) {
+		cmp = 1
+	}
 	i := prec - 1
-
-	// Blindly increment b[i] and handle possible carries later.
-	switch mode {
-	case AwayFromZero:
-		b[i]++
-	case ToZero:
-		// OK
-	case ToPositiveInf:
-		if pos {
-			b[i]++
-		}
-	case ToNegativeInf:
-		if !pos {
-			b[i]++
-		}
-	case ToNearestEven:
-		if b[i+1] > '5' || b[i+1] == '5' && b[i]%2 != 0 {
-			b[i]++
-		}
-	case ToNearestAway:
-		if b[i+1] >= '5' {
-			b[i]++
-		}
-	case ToNearestTowardZero:
-		if b[i+1] > '5' {
-			b[i]++
-		}
+	if !mode.needsInc(b[i]%2 != 0, cmp, pos) {
+		return b[:prec]
 	}
 
+	b = b[:prec+1]
+	b[i]++
 	if b[i] != '9'+1 {
 		return b[:prec]
 	}
@@ -154,6 +136,14 @@ func (f *formatter) Write(p []byte) (n int, err error) {
 
 var sciE = [2]byte{GDA: 'E', Go: 'e'}
 
+func (f *formatter) writeSign(neg bool) {
+	if neg {
+		f.WriteByte('-')
+	} else if f.sign != 0 {
+		f.WriteByte(f.sign)
+	}
+}
+
 func (f *formatter) format(x *Big, format format, e byte) {
 	if x == nil {
 		f.WriteString("<nil>")
@@ -192,11 +182,7 @@ func (f *formatter) format(x *Big, format format, e byte) {
 	}
 
 	neg := x.Signbit()
-	if neg {
-		f.WriteByte('-')
-	} else if f.sign != 0 {
-		f.WriteByte(f.sign)
-	}
+	f.writeSign(neg)
 
 	var (
 		b   []byte
