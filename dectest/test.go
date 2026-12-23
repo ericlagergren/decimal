@@ -130,7 +130,7 @@ var ternary = map[Op]func(ctx Context, z, x, y, u *Big) *Big{
 
 func arity(op Op) int {
 	switch op {
-	case OpClass, OpToSci:
+	case OpClass, OpToSci, OpToEng:
 		return 1
 	case OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
 		return 2
@@ -188,10 +188,13 @@ func evaluate(c *Case) error {
 	}
 	ctx := Context{Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale}
 	z := WithContext(ctx)
-	if c.Op == OpToSci {
+	if c.Op == OpToSci || c.Op == OpToEng {
 		// Pass malformed literals to the parser intact and check its status.
 		if _, ok := ctx.SetString(z, string(c.Inputs[0])); !ok {
 			return fmt.Errorf("SetString rejected input without a decimal result")
+		}
+		if c.Op == OpToEng {
+			return checkText(c, z.EngineeringString(), z.Context.Conditions)
 		}
 		return checkText(c, z.String(), z.Context.Conditions)
 	}
