@@ -1370,9 +1370,15 @@ func (z *Big) Round(n int) *Big {
 	return ctx.Round(z)
 }
 
-// RoundToInt rounds z down to an integral value.
+// RoundToInt rounds z to an integral value using its context's rounding mode.
+// It reports discarded digits via Rounded and Inexact.
 func (z *Big) RoundToInt() *Big {
 	return z.Context.RoundToInt(z)
+}
+
+// RoundToIntegralValue is like RoundToInt without raising Inexact or Rounded.
+func (z *Big) RoundToIntegralValue() *Big {
+	return z.Context.RoundToIntegralValue(z)
 }
 
 // SameQuantum reports whether x and y have the same exponent

@@ -67,6 +67,7 @@ func run(r io.Reader, verbose bool, report func(*Case, error)) (counts, error) {
 
 var nilary = map[Op]func(ctx Context, z *Big) *Big{
 	OpReduce:      (Context).Reduce,
+	OpToIntegral:  (Context).RoundToIntegralValue,
 	OpToIntegralX: (Context).RoundToInt,
 }
 
@@ -145,7 +146,7 @@ func unclampedArithmetic(c *Case) bool {
 	case OpAbs, OpAdd, OpSubtract, OpMinus, OpPlus, OpMultiply, OpDivide, OpDivideInt,
 		OpRemainder, OpFMA, OpSquareRoot, OpQuantize, OpReduce, OpMax, OpMin,
 		OpMaxMag, OpMinMag, OpCopy, OpCopyAbs, OpCopyNegate, OpCopySign,
-		OpNextMinus, OpNextPlus, OpToIntegralX:
+		OpNextMinus, OpNextPlus, OpToIntegral, OpToIntegralX:
 	default:
 		return false
 	}
