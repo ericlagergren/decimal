@@ -2746,7 +2746,7 @@ func (c Context) Rem(z, x, y *Big) *Big {
 				return z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
 			}
 			// x / 0
-			return z.setNaN(InvalidOperation|DivisionByZero, qnan, remx0)
+			return z.setNaN(InvalidOperation, qnan, remx0)
 		}
 		if x.isZero() {
 			// 0 / y
