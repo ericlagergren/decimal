@@ -26,8 +26,7 @@ test008 toSci 100 -> Infinity Overflow Inexact Rounded
 	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) {
 		t.Errorf("%s: %v", c.ID, err)
 	})
-	if err != nil || totals.checked != 4 || totals.failed != 0 || totals.skipped != 4 ||
-		totals.reasons["explicit zero exponent bound"] != 4 {
+	if err != nil || totals.checked != 8 || totals.failed != 0 || totals.skipped != 0 {
 		t.Fatalf("counts=%+v err=%v", totals, err)
 	}
 }

@@ -43,11 +43,6 @@ func run(r io.Reader, verbose bool, report func(*Case, error)) (counts, error) {
 	for s.Scan() {
 		c := s.Case()
 		reason := skipReason(c)
-		// Context interprets zero as the package default for each limit,
-		// so it cannot enforce an explicit Emin or Emax of zero.
-		if reason == "" && (s.zeroMin || s.zeroMax) {
-			reason = "explicit zero exponent bound"
-		}
 		if reason != "" {
 			totals.skipped++
 			totals.reasons[reason]++
@@ -181,7 +176,8 @@ func evaluate(c *Case) error {
 	if c.Prec < MinPrecision {
 		return fmt.Errorf("invalid precision %d", c.Prec)
 	}
-	ctx := Context{Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale}
+	ctx := Context{Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale,
+		MinScaleSet: c.zeroMin, MaxScaleSet: c.zeroMax}
 	z := WithContext(ctx)
 	if c.Op == OpToSci || c.Op == OpToEng {
 		// Pass malformed literals to the parser intact and check its status.

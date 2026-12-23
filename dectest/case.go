@@ -8,16 +8,17 @@ import (
 )
 
 type Case struct {
-	ID         string
-	Prec       int
-	Clamp      bool
-	Mode       RoundingMode
-	MaxScale   int
-	MinScale   int
-	Op         Op
-	Inputs     []Data
-	Output     Data
-	Conditions Condition
+	ID               string
+	Prec             int
+	Clamp            bool
+	zeroMin, zeroMax bool
+	Mode             RoundingMode
+	MaxScale         int
+	MinScale         int
+	Op               Op
+	Inputs           []Data
+	Output           Data
+	Conditions       Condition
 }
 
 func (c Case) String() string {

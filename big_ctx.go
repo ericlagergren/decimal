@@ -1297,6 +1297,7 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 	// The caller applies the requested exponent limits in finish.
 	// The reduced logarithm and the base conversion can need a wider range.
 	c.MinScale, c.MaxScale = 0, 0
+	c.MinScaleSet, c.MaxScaleSet = false, false
 
 	// Argument reduction:
 	// Given
@@ -2997,6 +2998,7 @@ func (c Context) RoundToInt(z *Big) *Big {
 	// Integral rounding uses the rounding mode but ignores the context's
 	// precision and exponent bounds. A carry can add one integer digit.
 	c.MinScale, c.MaxScale = 0, 0
+	c.MinScaleSet, c.MaxScaleSet = false, false
 	c.Precision = z.Precision()
 	return c.Quantize(z, 0)
 }
