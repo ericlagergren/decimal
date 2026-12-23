@@ -236,22 +236,17 @@ func neg(str string, n uint) string { return str[:n+2] }
 func pos(str string, n uint) string { return str[1 : n+2] }
 
 func equal(x, y *Big) bool {
-	if x.Signbit() != y.Signbit() {
+	if x.Signbit() != y.Signbit() || x.Context.Conditions != y.Context.Conditions {
 		return false
 	}
-	if x.IsFinite() != y.IsFinite() {
-		return false
+	switch {
+	case x.IsNaN(0):
+		return y.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.Payload() == y.Payload()
+	case x.IsInf(0):
+		return y.IsInf(0)
+	default:
+		return y.IsFinite() && x.Cmp(y) == 0 && x.Scale() == y.Scale() && x.Precision() == y.Precision()
 	}
-	if !x.IsFinite() {
-		return (x.IsInf(0) && y.IsInf(0)) || (x.IsNaN(0) && y.IsNaN(0))
-	}
-	if x.Context.Conditions != y.Context.Conditions {
-		return false
-	}
-	cmp := x.Cmp(y) == 0
-	scl := x.Scale() == y.Scale()
-	prec := x.Precision() == y.Precision()
-	return cmp && scl && prec
 }
 
 var rnd = rand.New(rand.NewSource(0))
@@ -1024,7 +1019,30 @@ got   : %q
 }
 
 func TestBig_Scan(t *testing.T) {
-	// TODO(eric): this
+	// Reuse a receiver across transitions between representations.
+	var z Big
+	for _, s := range []string{"18446744073709551616", "-0.00", "Infinity", "-sNaN17", "1.2500"} {
+		n, err := fmt.Sscan(s, &z)
+		if n != 1 || err != nil || z.String() != s || z.Context.Conditions != 0 {
+			t.Errorf("Sscan(%q) = %d, %v, %s (%s)", s, n, err, &z, z.Context.Conditions)
+		}
+	}
+}
+
+func TestEqualSpecials(t *testing.T) {
+	for _, pair := range [][2]string{{"NaN1", "NaN2"}, {"sNaN", "NaN"}, {"-0", "0"}, {"1.0", "1"}} {
+		x, _ := new(Big).SetString(pair[0])
+		y, _ := new(Big).SetString(pair[1])
+		if equal(x, y) {
+			t.Errorf("equal(%s, %s)", x, y)
+		}
+	}
+	x := new(Big).SetInf(false)
+	y := new(Big).SetInf(false)
+	y.Context.Conditions = DivisionByZero
+	if equal(x, y) {
+		t.Error("lost flags on infinity")
+	}
 }
 
 func TestBig_SetFloat64(t *testing.T) {
