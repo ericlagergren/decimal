@@ -94,24 +94,18 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpCopySign: func(_ Context, z, x, y *Big) *Big {
 		return z.CopySign(x, y)
 	},
-	OpDivide:    Context.Quo,
-	OpDivideInt: Context.QuoInt,
-	OpMax: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, Max(x, y))
-	},
-	OpMaxMag: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, MaxAbs(x, y))
-	},
-	OpMin: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, Min(x, y))
-	},
-	OpMinMag: func(ctx Context, z, x, y *Big) *Big {
-		return ctx.Set(z, MinAbs(x, y))
-	},
-	OpMultiply:  Context.Mul,
-	OpPower:     Context.Pow,
-	OpRemainder: Context.Rem,
-	OpSubtract:  Context.Sub,
+	OpDivide:     Context.Quo,
+	OpDivideInt:  Context.QuoInt,
+	OpCompare:    Context.Compare,
+	OpCompareSig: Context.CompareSignal,
+	OpMax:        Context.Max,
+	OpMaxMag:     Context.MaxAbs,
+	OpMin:        Context.Min,
+	OpMinMag:     Context.MinAbs,
+	OpMultiply:   Context.Mul,
+	OpPower:      Context.Pow,
+	OpRemainder:  Context.Rem,
+	OpSubtract:   Context.Sub,
 }
 
 var ternary = map[Op]func(ctx Context, z, x, y, u *Big) *Big{
@@ -122,7 +116,7 @@ func arity(op Op) int {
 	switch op {
 	case OpClass, OpToSci:
 		return 1
-	case OpCompare, OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
+	case OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
 		return 2
 	}
 	switch {
@@ -184,11 +178,10 @@ func skipReason(c *Case, exhaustive bool) string {
 	if arity(c.Op) == 0 {
 		return c.Op.String()
 	}
-	// Classification and representation comparisons do not produce a
-	// decimal result and cannot be affected by exponent clamping.
+	// Classification and comparison results need no exponent clamping.
 	if c.Clamp {
 		switch c.Op {
-		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
+		case OpClass, OpCompare, OpCompareSig, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
 		default:
 			if !unclampedArithmetic(c) {
 				return "clamp"
@@ -202,13 +195,6 @@ func skipReason(c *Case, exhaustive bool) string {
 	}
 	if strings.HasPrefix(string(c.Output), "#") || c.Output == NoData {
 		return "encoded or absent result"
-	}
-	if c.Op == OpCompare {
-		for _, operand := range c.Inputs {
-			if nan, _ := operand.IsNaN(); nan {
-				return "Cmp has no NaN result"
-			}
-		}
 	}
 	if c.Op == OpQuantize && len(c.Inputs) == 2 {
 		// Quantize accepts an integer scale, not a decimal operand.
@@ -257,9 +243,7 @@ func evaluate(c *Case) error {
 	default:
 		switch c.Op {
 		case OpClass:
-			return checkText(c, x.Class(), x.Context.Conditions)
-		case OpCompare:
-			return checkText(c, strconv.Itoa(x.Cmp(y)), x.Context.Conditions)
+			return checkText(c, ctx.Class(x), x.Context.Conditions)
 		case OpCompareTotal:
 			return checkText(c, strconv.Itoa(x.CmpTotal(y)), x.Context.Conditions)
 		case OpCompareTotMag:

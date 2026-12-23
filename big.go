@@ -332,6 +332,11 @@ func (z *Big) Add(x, y *Big) *Big {
 //    +Infinity
 //
 func (x *Big) Class() string {
+	return x.Context.Class(x)
+}
+
+// Class is like Big.Class but uses c's minimum exponent.
+func (c Context) Class(x *Big) string {
 	if x.IsNaN(0) {
 		if x.IsNaN(+1) {
 			return "NaN"
@@ -345,7 +350,7 @@ func (x *Big) Class() string {
 		if x.isZero() {
 			return "-Zero"
 		}
-		if x.IsSubnormal() {
+		if c.IsSubnormal(x) {
 			return "-Subnormal"
 		}
 		return "-Normal"
@@ -356,7 +361,7 @@ func (x *Big) Class() string {
 	if x.isZero() {
 		return "+Zero"
 	}
-	if x.IsSubnormal() {
+	if c.IsSubnormal(x) {
 		return "+Subnormal"
 	}
 	return "+Normal"
@@ -1033,12 +1038,22 @@ func (x *Big) IsFinite() bool {
 
 // IsNormal reports whether x is normal.
 func (x *Big) IsNormal() bool {
-	return x.IsFinite() && !x.isZero() && x.adjusted() >= x.Context.emin()
+	return x.Context.IsNormal(x)
+}
+
+// IsNormal is like Big.IsNormal but uses c's minimum exponent.
+func (c Context) IsNormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() >= c.emin()
 }
 
 // IsSubnormal reports whether x is subnormal.
 func (x *Big) IsSubnormal() bool {
-	return x.IsFinite() && !x.isZero() && x.adjusted() < x.Context.emin()
+	return x.Context.IsSubnormal(x)
+}
+
+// IsSubnormal is like Big.IsSubnormal but uses c's minimum exponent.
+func (c Context) IsSubnormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() < c.emin()
 }
 
 // IsInf reports whether x is an infinity according to sign.
