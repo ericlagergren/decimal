@@ -116,6 +116,8 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpMultiply:      Context.Mul,
 	OpNextToward:    Context.NextToward,
 	OpOr:            Context.Or,
+	OpQuantize:      Context.QuantizeLike,
+	OpRescale:       Context.Rescale,
 	OpPower:         Context.Pow,
 	OpRemainder:     Context.Rem,
 	OpRemainderNear: Context.RemNear,
@@ -134,7 +136,7 @@ func arity(op Op) int {
 	switch op {
 	case OpClass, OpToSci, OpToEng:
 		return 1
-	case OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
+	case OpCompareTotal, OpCompareTotMag, OpSameQuantum:
 		return 2
 	}
 	switch {
@@ -165,15 +167,6 @@ func skipReason(c *Case) string {
 	}
 	if strings.HasPrefix(string(c.Output), "#") || c.Output == NoData {
 		return "encoded or absent result"
-	}
-	if c.Op == OpQuantize && len(c.Inputs) == 2 {
-		// Quantize accepts an integer scale, not a decimal operand.
-		if nan, _ := c.Inputs[1].IsNaN(); nan {
-			return "nonfinite quantum"
-		}
-		if _, inf := c.Inputs[1].IsInf(); inf {
-			return "nonfinite quantum"
-		}
 	}
 	if c.Prec > MaxPrecision || c.MaxScale > MaxScale || c.MinScale < MinScale {
 		return "architecture limits"
@@ -221,8 +214,6 @@ func evaluate(c *Case) error {
 			return checkText(c, strconv.Itoa(x.CmpTotal(y)), x.Context.Conditions)
 		case OpCompareTotMag:
 			return checkText(c, strconv.Itoa(x.CmpTotalAbs(y)), x.Context.Conditions)
-		case OpQuantize:
-			z = ctx.Quantize(x, y.Scale())
 		case OpSameQuantum:
 			result := "0"
 			if x.SameQuantum(y) {
