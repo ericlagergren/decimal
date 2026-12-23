@@ -441,7 +441,7 @@ func (c Context) Atan(z, x *Big) *Big {
 	}
 
 	y, ySq, ySqPlus1, segment, halved := ctx.prepAtan(z, x) // z == y, maybe.
-	result := BinarySplitDynamic(c,
+	result := BinarySplitDynamic(ctx,
 		func(_ uint64) *Big { return y },
 		ctx.getAtanP(ySq),
 		func(_ uint64) *Big { return one.get() },
@@ -2344,12 +2344,11 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	} else if shift < 0 {
 		tmp = alias(&z.unscaled, xb)
 		yb = arith.MulBigPow10(tmp, yb, uint64(-shift))
-	} else {
-		tmp = new(big.Int)
 	}
 
 	expadj := ideal - z.exp
-	if z.quoBig(m, xb, x.form, yb, y.form, alias(tmp, &z.unscaled)) && expadj > 0 {
+	var r big.Int
+	if z.quoBig(m, xb, x.form, yb, y.form, &r) && expadj > 0 {
 		c.simpleReduce(z)
 	}
 	return z
@@ -2413,6 +2412,11 @@ func (z *Big) quoBig(
 	z.compact = cst.Inflated
 	z.form = xneg ^ yneg
 
+	// Rounding compares twice the remainder with the original divisor.
+	// The quotient may overwrite it, including when scaling used z as scratch.
+	if y == &z.unscaled {
+		y = new(big.Int).Set(y)
+	}
 	q, r := z.unscaled.QuoRem(x, y, r)
 	if r.Sign() == 0 {
 		z.norm()
@@ -2767,8 +2771,10 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		// TODO(eric): See if we can get rid of tmp. See issue
 		// #72.
 		var tmp Big
+		// Save the common exponent before quorem overwrites either operand.
+		exp := min(x.exp, y.exp)
 		_, z = c.quorem(&tmp, z, x, y)
-		z.exp = min(x.exp, y.exp)
+		z.exp = exp
 		tmp.exp = 0
 		if tmp.Precision() > c.precision() {
 			return z.setNaN(DivisionImpossible, qnan, quointprec)
