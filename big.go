@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
@@ -1415,7 +1416,7 @@ func (z *Big) Scan(state fmt.ScanState, verb rune) error {
 			if !sign {
 				return false
 			}
-		case r == '.', '0' <= r && r <= '9', 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z':
+		case r == '.', unicode.IsDigit(r), unicode.IsLetter(r):
 		default:
 			return false
 		}

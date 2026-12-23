@@ -22,6 +22,7 @@ func TestInfinitySuffix(t *testing.T) {
 
 func TestScanDecimalTokens(t *testing.T) {
 	for _, tc := range []struct{ in, format, first, second string }{
+		{"12，34", "%v，%v", "12", "34"},
 		{"12 34", "%v %v", "12", "34"},
 		{"-1.23e+2,.5", "%v,%v", "-123", "0.5"},
 		{" -Infinity/NaN37", "%v/%v", "-Infinity", "NaN37"},
@@ -42,7 +43,7 @@ func TestScanDecimalTokens(t *testing.T) {
 }
 
 func TestScanInvalidToken(t *testing.T) {
-	for _, s := range []string{"bad", "Infinityx", "1.2.3", ",", ""} {
+	for _, s := range []string{"bad", "Infinityx", "Infinityé", "12é", "12٣", "NaN９", "12界", "1.2.3", ",", ""} {
 		x := New(42, 0)
 		if n, err := fmt.Sscan(s, x); err == nil || n != 0 || x.String() != "42" {
 			t.Errorf("Sscan(%q) = %d, %v, %s, want error and unchanged value", s, n, err, x)
