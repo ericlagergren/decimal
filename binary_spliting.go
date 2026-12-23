@@ -325,20 +325,16 @@ func (s *apbqBinarySplitState) calculate(ctx Context, start, end uint64, A, P, B
 		ctx.Mul(s.T, s.T, B2)
 
 		// B = B1 * B2
-		ctx.Mul(s.B, s.B, B(n2))
+		ctx.Mul(s.B, s.B, B2)
 
 		// T_2 = A3 * B1 * B2 * P1 * P2 * P3; T_2 is finished.
 		ctx.Mul(t2, t2, s.B /* B12 */)
-
-		// T_1 = A2 * B1 * __ P1 * P2 * __
-		//                 B3           Q3
-		ctx.Mul(t1, t1, B2)
 
 		B3 := B(n3)
 		// T_0 = A1 * B2 * B3 * P1 * __ * __
 		//                           Q2   Q3
 		ctx.Mul(s.T, s.T, B3)
-		// T_1 = A3 * B1 * B3 * P1 * P2 * P3 * __
+		// T_1 = A2 * B1 * B3 * P1 * P2 * __
 		//                                     Q3
 		ctx.Mul(t1, t1, B3)
 
@@ -365,9 +361,9 @@ func (s *apbqBinarySplitState) calculate(ctx Context, start, end uint64, A, P, B
 		n3 := n2 + 1
 		n4 := n3 + 1
 
-		// B = B1 * B2 * B3 * B3
+		// B = B1 * B2 * B3 * B4
 		// P = P1 * P2 * P3 * P4
-		// Q = Q1 * Q2 * Q3 * Q3
+		// Q = Q1 * Q2 * Q3 * Q4
 		// T =
 		//   t0 = (A1 * P1 *                     B2 * B3 * B4 * __ * Q2 * Q3 * Q4) +
 		//   t1 = (A2 * P1 * P2 *           B1 *      B3 * B4 *           Q3 * Q4) +
@@ -393,21 +389,26 @@ func (s *apbqBinarySplitState) calculate(ctx Context, start, end uint64, A, P, B
 		ctx.Mul(s.P, s.P, P(n2)) // P = P12.
 		ctx.Mul(t1, t1, s.P)     // T_1 needs: B134.
 		ctx.Mul(s.P, s.P, P(n3)) // P = P123.
-		ctx.Mul(t2, t2, s.P)     // T_2 needs: B12.
+		ctx.Mul(t2, t2, s.P)     // T_2 needs: B124.
 		ctx.Mul(s.P, s.P, P(n4)) // P = P1234; P is finished.
 		ctx.Mul(t3, t3, s.P)     // T_3 needs: B123.
 
-		b1 := new(Big).Copy(B(n1))
-		ctx.Mul(t3, t3, b1)            // T_3 needs: B23.
-		ctx.Mul(t2, t2, b1)            // T_2 needs: B2.
-		ctx.Mul(t1, t1, b1)            // T_1 is finished.
-		s.B.Copy(B(n2))                // B = B2.
-		ctx.Mul(t2, t2, s.B /* B2 */)  // T_2 is finished.
-		ctx.Mul(s.B, s.B, B(n3))       // B = B23.
-		ctx.Mul(t3, t3, s.B /* B23 */) // T_3 is finished.
-		ctx.Mul(s.T, s.T, s.B)         // T_0 is finished.
-		ctx.Mul(s.B, s.B, b1)          // B = B123.
-		ctx.Mul(s.B, s.B, B(n4))       // B = B1234.
+		s.B.Copy(B(n1))
+		ctx.Mul(t1, t1, s.B) // B1
+		b2 := B(n2)
+		ctx.Mul(s.T, s.T, b2)
+		ctx.Mul(s.B, s.B, b2)
+		ctx.Mul(t2, t2, s.B) // B12
+		b3 := B(n3)
+		ctx.Mul(s.T, s.T, b3)
+		ctx.Mul(t1, t1, b3)
+		ctx.Mul(s.B, s.B, b3)
+		ctx.Mul(t3, t3, s.B) // B123
+		b4 := B(n4)
+		ctx.Mul(s.T, s.T, b4) // B234
+		ctx.Mul(t1, t1, b4)   // B134
+		ctx.Mul(t2, t2, b4)   // B124
+		ctx.Mul(s.B, s.B, b4) // B1234
 
 		ctx.Add(s.T, s.T, t1) // T = T_0 + T_1
 		ctx.Add(s.T, s.T, t2) // T = T_0 + T_1 + T_2

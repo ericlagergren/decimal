@@ -90,6 +90,9 @@ func (c Context) emin() int {
 // Err returns non-nil if there are any trapped exceptional
 // conditions.
 func (c Context) Err() error {
+	if c.OperatingMode == Go {
+		return nil
+	}
 	if m := c.Conditions & c.Traps; m != 0 {
 		return m
 	}
@@ -242,7 +245,7 @@ const (
 	//  - it panics on NaN values
 	//  - has lossless (i.e., without rounding) addition, subtraction, and
 	//    multiplication
-	//  - traps are ignored; it does not set Context.Err or Context.Conditions
+	//  - traps are ignored by Context.Err. Conditions may still be recorded.
 	//  - its string forms of qNaN, sNaN, +Inf, and -Inf are "NaN", "NaN",
 	//     "+Inf", and "-Inf", respectively
 	//

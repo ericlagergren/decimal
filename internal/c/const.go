@@ -8,7 +8,7 @@ import (
 
 const (
 	is64bit = 1 << (^uintptr(0) >> 63) / 2 // 0 or 1
-	is32bit = is64bit &^ 1                 // 0 or 1
+	is32bit = 1 - is64bit                  // 0 or 1
 
 	maxScale32    = 425000000
 	maxScaleInf32 = 1000000001
