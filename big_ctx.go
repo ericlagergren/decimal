@@ -1003,20 +1003,51 @@ func (c Context) exp(z, x *Big) *Big {
 		}
 	}
 
-	// Argument reduction:
-	//    exp(x) = e**r ** 10**k where x = r * 10**k
-	z.Copy(x)
-	z.exp -= t
-
-	// TODO(eric): figure out if it's possible to make Horner's
-	// method faster than continued fractions for small
-	// precisions.
-	if false && c.Precision <= 300 {
-		c.expSmall(z, t)
-	} else {
-		c.expLarge(z, t)
+	// Keep the original argument for retries, reusing the temporary
+	// that was needed for the small-argument check when z == x.
+	if z == x {
+		x = lim.Copy(x)
 	}
-	return z
+	old := z.Context.Conditions
+	work := c
+	for {
+		// exp(x) = exp(x / 10^t) ^ (10^t)
+		z.Copy(x)
+		z.exp -= t
+		work.expLarge(z, t)
+		if !c.expNearMidpoint(z, work.Precision) {
+			return z
+		}
+
+		// exp(x) for nonzero decimal x cannot be an exact midpoint.
+		// Double the guard budget until the rounding decision is stable.
+		extra := work.Precision - c.Precision + 8
+		if work.Precision > MaxPrecision-extra-t-8 {
+			return z.setNaN(InsufficientStorage|InvalidOperation, qnan, exp)
+		}
+		work.Precision += extra
+		z.Context.Conditions = old
+	}
+}
+
+// expNearMidpoint probes the sensitivity to error in the last working
+// digits. expLarge keeps eight guard digits in addition to the t digits
+// allowed for amplification by 10^t. This is a heuristic for detecting ambiguous rounding.
+func (c Context) expNearMidpoint(z *Big, prec int) bool {
+	switch c.RoundingMode {
+	case ToNearestEven, ToNearestAway, ToNearestTowardZero:
+	default:
+		return false
+	}
+	if !z.IsFinite() || z.isZero() || z.adjusted() < c.etiny()-1 {
+		return false
+	}
+	var lo, hi Big
+	delta := New(1, prec+5-z.adjusted())
+	work := Context{Precision: prec + 8}
+	work.Sub(&lo, z, delta)
+	work.Add(&hi, z, delta)
+	return c.Round(&lo).Cmp(c.Round(&hi)) != 0
 }
 
 // expSmall returns exp(z) using Horner's scheme.
