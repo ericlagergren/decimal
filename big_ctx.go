@@ -2537,11 +2537,16 @@ func (c Context) Quo(z, x, y *Big) *Big {
 }
 
 func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool {
-	z.form = xneg ^ yneg
-	z.compact = x / y
-	z.precision = arith.Length(z.compact)
+	return z.finishQuo(m, x/y, x%y, y, xneg^yneg)
+}
 
-	r := x % y
+// finishQuo rounds a compact quotient q with remainder r and divisor y.
+// Both q and its possible increment must fit the compact representation.
+func (z *Big) finishQuo(m RoundingMode, q, r, y uint64, sign form) bool {
+	z.form = sign
+	z.compact = q
+	z.precision = arith.Length(q)
+
 	if r == 0 {
 		return true
 	}
@@ -2561,7 +2566,7 @@ func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool
 		return false
 	}
 
-	if m.needsInc(z.compact&1 != 0, rc, xneg == yneg) {
+	if m.needsInc(z.compact&1 != 0, rc, sign == 0) {
 		z.Context.Conditions |= Rounded
 		z.compact++
 
@@ -2585,12 +2590,45 @@ func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool
 	return false
 }
 
+// quo128 divides a two-word coefficient by y. If ok is false, the
+// caller must use big.Int. No output is written on that path.
+func (z *Big) quo128(m RoundingMode, hi, lo, y uint64, sign form) (exact, ok bool) {
+	if hi >= y {
+		return false, false // Div64 would overflow.
+	}
+	q, r := bits.Div64(hi, lo, y)
+	if q >= cst.Inflated-1 {
+		return false, false // The result or its increment could be the sentinel.
+	}
+	return z.finishQuo(m, q, r, y, sign), true
+}
+
 func (z *Big) quoBig(
 	m RoundingMode,
 	x *big.Int, xneg form,
 	y *big.Int, yneg form,
 	r *big.Int,
 ) bool {
+	// A rounded product often spans two words but has a compact
+	// quotient. Read both operands before writing an aliased result.
+	if y.IsUint64() && x.BitLen() <= 128 {
+		var hi uint64
+		w := x.Bits()
+		if bits.UintSize == 64 {
+			if len(w) == 2 {
+				hi = uint64(w[1])
+			}
+		} else if len(w) > 2 {
+			hi = uint64(w[2])
+			if len(w) == 4 {
+				hi |= uint64(w[3]) << 32
+			}
+		}
+		if exact, ok := z.quo128(m, hi, x.Uint64(), y.Uint64(), xneg^yneg); ok {
+			return exact
+		}
+	}
+
 	z.compact = cst.Inflated
 	z.form = xneg ^ yneg
 
