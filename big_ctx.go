@@ -2273,6 +2273,11 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	// Avoid constructing a huge denominator for values below half
 	// the smallest representable unit.
 	if adj < c.etiny()-1 {
+		if m == unnecessary {
+			// Match the inexact path in quo and quoBig.
+			z.Context.Conditions |= Inexact | Rounded
+			return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
+		}
 		z.setZero(sign, c.etiny())
 		z.Context.Conditions |= Subnormal | Underflow | Inexact | Rounded
 		if m.needsInc(false, -1, sign == 0) {

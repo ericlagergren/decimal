@@ -53,3 +53,26 @@ func TestQuoIntOverflow(t *testing.T) {
 		t.Errorf("QuoInt(-1000, 1) = %s (%s), want -Infinity with overflow", z, z.Context.Conditions)
 	}
 }
+
+// Unlimited precision requires an exact quotient, even when a bounded
+// context could round the result to zero without performing the division.
+func TestQuoUnlimitedTiny(t *testing.T) {
+	c := Context{Precision: UnlimitedPrecision, MinScale: -2}
+	const flags = InvalidOperation | InvalidContext | InsufficientStorage | Inexact | Rounded
+	for _, scale := range []int{-2, -3, -MaxScale} {
+		for i := 0; i < 3; i++ {
+			x, y := New(1, MaxScale), New(3, scale)
+			z := []*Big{new(Big), x, y}[i]
+			c.Quo(z, x, y)
+			if !z.IsNaN(+1) || z.Payload() != quotermexp || z.Context.Conditions != flags {
+				t.Errorf("scale %d, dest %d: got %s (%s), want NaN (%s)", scale, i, z, z.Context.Conditions, flags)
+			}
+		}
+	}
+
+	// At Etiny, an exact result is still representable.
+	z := c.Quo(new(Big), New(3, MaxScale), New(3, -2))
+	if z.Cmp(New(1, MaxScale+2)) != 0 || z.Context.Conditions != Subnormal {
+		t.Errorf("exact quotient at Etiny = %s (%s)", z, z.Context.Conditions)
+	}
+}
