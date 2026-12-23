@@ -19,7 +19,7 @@ func TestGDASmoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if totals.checked != 48 || totals.skipped != 0 || totals.failed != 0 {
-		t.Errorf("expected all 48 local cases to pass, got %+v", totals)
+	if totals.checked != 52 || totals.skipped != 0 || totals.failed != 0 {
+		t.Errorf("expected all 52 local cases to pass, got %+v", totals)
 	}
 }

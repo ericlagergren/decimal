@@ -8,7 +8,7 @@ import (
 )
 
 // Round q*10^k+r at the precision of q. The expected increment depends
-// only on the rounding mode, sign, parity and position relative to halfway.
+// only on the rounding mode, sign, last retained digit and position relative to halfway.
 func TestRoundWideCoefficient(t *testing.T) {
 	for _, tc := range []struct {
 		q uint64
@@ -25,9 +25,11 @@ func TestRoundWideCoefficient(t *testing.T) {
 			v.Add(v, new(big.Int).Rsh(d, 1))
 			v.Add(v, big.NewInt(side))
 			for _, neg := range []bool{false, true} {
-				for mode := ToNearestEven; mode <= ToNearestTowardZero; mode++ {
+				for mode := ToNearestEven; mode <= Round05Up; mode++ {
 					inc := false
 					switch mode {
+					case Round05Up:
+						inc = tc.q%10 == 0 || tc.q%10 == 5
 					case ToNearestEven:
 						inc = side > 0 || side == 0 && tc.q%2 == 1
 					case ToNearestAway:

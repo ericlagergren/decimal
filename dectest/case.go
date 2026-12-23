@@ -254,9 +254,6 @@ var operations = map[string]Op{
 	"xor":           OpXor,
 }
 
-// Keep unsupported 05up distinct from the zero-valued ToNearestEven.
-const round05up RoundingMode = 0xff
-
 var roundingModes = map[string]RoundingMode{
 	"ceiling":   ToPositiveInf,
 	"down":      ToZero,
@@ -265,7 +262,7 @@ var roundingModes = map[string]RoundingMode{
 	"half_even": ToNearestEven,
 	"half_up":   ToNearestAway,
 	"up":        AwayFromZero,
-	"05up":      round05up,
+	"05up":      Round05Up,
 }
 
 //go:generate stringer -type=Op

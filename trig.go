@@ -242,7 +242,7 @@ func (c Context) finishAngle(z *Big) *Big {
 		// Distinguish the two sides of half a unit before discarding
 		// the entire coefficient. This also avoids a huge divisor.
 		cmp := z.CmpAbs(New(5, 1-tiny))
-		if c.RoundingMode.needsInc(false, cmp, !z.Signbit()) {
+		if c.RoundingMode.needsInc(0, cmp, !z.Signbit()) {
 			return z.setTriple(1, z.form, tiny)
 		}
 		z.Context.Conditions |= Clamped

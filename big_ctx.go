@@ -784,14 +784,14 @@ func (c Context) exp(z, x *Big) *Big {
 		z.Context.Conditions |= Inexact | Rounded
 		if x.Signbit() {
 			z.Context.Conditions |= Subnormal | Underflow
-			if c.RoundingMode.needsInc(false, -1, true) {
+			if c.RoundingMode.needsInc(0, -1, true) {
 				return z.setTriple(1, 0, c.etiny())
 			}
 			z.Context.Conditions |= Clamped
 			return z.setZero(0, c.etiny())
 		}
 		z.Context.Conditions |= Overflow
-		if c.Precision != UnlimitedPrecision && (c.RoundingMode == ToZero || c.RoundingMode == ToNegativeInf) {
+		if c.Precision != UnlimitedPrecision && !c.RoundingMode.overflowToInf(true) {
 			maxfor(&z.unscaled, c.Precision, +1)
 			return z.SetBigMantScale(&z.unscaled, -c.etop())
 		}
@@ -815,13 +815,20 @@ func (c Context) exp(z, x *Big) *Big {
 		// A nonzero argument places exp(x) strictly on one side of
 		// one, even when the nearest result is indistinguishable.
 		if x.Signbit() {
-			if c.RoundingMode == ToZero || c.RoundingMode == ToNegativeInf {
+			if !c.RoundingMode.needsInc(9, 1, true) {
 				maxfor(&z.unscaled, c.Precision, +1)
 				return z.SetBigMantScale(&z.unscaled, c.Precision)
 			}
-		} else if c.RoundingMode == AwayFromZero || c.RoundingMode == ToPositiveInf {
-			arith.Add(&z.unscaled, arith.BigPow10(uint64(c.Precision-1)), 1)
-			return z.SetBigMantScale(&z.unscaled, c.Precision-1)
+		} else {
+			// The truncated result is 1 at precision one and 1.0... otherwise.
+			last := uint64(0)
+			if c.Precision == 1 {
+				last = 1
+			}
+			if c.RoundingMode.needsInc(last, -1, true) {
+				arith.Add(&z.unscaled, arith.BigPow10(uint64(c.Precision-1)), 1)
+				return z.SetBigMantScale(&z.unscaled, c.Precision-1)
+			}
 		}
 		return z.SetMantScale(1, 0)
 	}
@@ -1181,7 +1188,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 		exp = target
 		if tail {
 			z.Context.Conditions |= Inexact
-			if c.RoundingMode.needsInc(root.Bit(0) != 0, cmp, true) {
+			if c.RoundingMode.needsIncBig(&root, cmp, true) {
 				root.Add(&root, cst.OneInt)
 				if arith.BigLength(&root) > prec {
 					root.Quo(&root, cst.TenInt)
@@ -1200,7 +1207,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 	// A carry during rounding can itself cause overflow.
 	if exp+arith.BigLength(&root)-1 > c.emax() {
 		z.Context.Conditions |= Overflow | Inexact | Rounded
-		if prec == UnlimitedPrecision || (c.RoundingMode != ToZero && c.RoundingMode != ToNegativeInf) {
+		if prec == UnlimitedPrecision || c.RoundingMode.overflowToInf(true) {
 			return z.SetInf(false)
 		}
 		maxfor(&root, prec, +1)
@@ -2003,7 +2010,7 @@ func (c Context) Pow(z, x, y *Big) *Big {
 		// underflowed in the wider half-even working context. Restore
 		// the endpoint chosen by the caller's rounding mode.
 		if z.IsInf(0) && c.precision() != UnlimitedPrecision {
-			if !c.RoundingMode.needsInc(false, 1, !z.Signbit()) {
+			if !c.RoundingMode.overflowToInf(!z.Signbit()) {
 				sign := 1
 				if z.Signbit() {
 					sign = -1
@@ -2013,7 +2020,7 @@ func (c Context) Pow(z, x, y *Big) *Big {
 			}
 		} else if z.IsFinite() && z.isZero() {
 			z.Context.Conditions = old | Subnormal | Underflow | Inexact | Rounded
-			if c.RoundingMode.needsInc(false, -1, !z.Signbit()) {
+			if c.RoundingMode.needsInc(0, -1, !z.Signbit()) {
 				return z.setTriple(1, z.form, c.etiny())
 			}
 			z.Context.Conditions |= Clamped
@@ -2215,7 +2222,7 @@ func (c Context) Quantize(z *Big, n int) *Big {
 		case -shift > z.Precision():
 			// All digits lie below the rounding digit.
 			z.setZero(neg, n)
-			if m.needsInc(false, -1, neg == 0) {
+			if m.needsInc(0, -1, neg == 0) {
 				z.compact = 1
 			}
 			z.Context.Conditions |= Inexact
@@ -2332,7 +2339,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		}
 		z.setZero(sign, c.etiny())
 		z.Context.Conditions |= Subnormal | Underflow | Inexact | Rounded
-		if m.needsInc(false, -1, sign == 0) {
+		if m.needsInc(0, -1, sign == 0) {
 			z.compact = 1
 		} else {
 			z.Context.Conditions |= Clamped
@@ -2452,7 +2459,7 @@ func (z *Big) finishQuo(m RoundingMode, q, r, y uint64, sign form) bool {
 		rc = arith.Cmp(lo, y)
 	}
 
-	if m.needsInc(z.compact&1 != 0, rc, sign == 0) {
+	if m.needsInc(q, rc, sign == 0) {
 		z.Context.Conditions |= Rounded
 		z.compact++
 
@@ -2544,7 +2551,7 @@ func (z *Big) quoBig(
 		rc = r.Mul(r, cst.TwoInt).CmpAbs(y)
 	}
 
-	if m.needsInc(q.Bit(0) != 0, rc, xneg == yneg) {
+	if m.needsIncBig(q, rc, xneg == yneg) {
 		z.Context.Conditions |= Rounded
 		z.precision = arith.BigLength(q)
 		arith.Add(q, q, 1)
@@ -3039,7 +3046,7 @@ func (c Context) shiftr(z *Big, n uint64) bool {
 		// still round it away from zero. For n == precision, use the
 		// ordinary division path to distinguish ties.
 		z.setZero(z.form, z.exp)
-		if m.needsInc(false, -1, !z.Signbit()) {
+		if m.needsInc(0, -1, !z.Signbit()) {
 			z.compact = 1
 		}
 		z.Context.Conditions |= Inexact | Rounded

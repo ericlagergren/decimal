@@ -2,6 +2,7 @@ package decimal
 
 import (
 	"fmt"
+	"math/big"
 	"strings"
 
 	"github.com/ericlagergren/decimal/internal/c"
@@ -220,13 +221,22 @@ const (
 	ToPositiveInf                           // == IEEE 754-2008 roundTowardPositive
 	ToNearestTowardZero                     // no IEEE 754-2008 equivalent
 
+	// Round05Up rounds toward zero unless the last retained digit
+	// would be 0 or 5 and a nonzero digit was discarded. In that
+	// case it rounds away from zero (GDA round-05up).
+	Round05Up
+
 	unnecessary // placeholder for x / y with UnlimitedPrecision.
 )
 
 //go:generate stringer -type RoundingMode
 
-func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
+// needsInc reports whether to increment the retained coefficient q
+// after discarding a nonzero remainder compared with half a unit by r.
+func (m RoundingMode) needsInc(q uint64, r int, pos bool) bool {
 	switch m {
+	case Round05Up:
+		return q%5 == 0
 	case AwayFromZero:
 		return true // always up
 	case ToZero:
@@ -236,14 +246,11 @@ func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
 	case ToNegativeInf:
 		return !pos // down if negative
 
-	//  r <  0: closer to higher
-	//  r == 0: halfway
-	//  r >  0: closer to lower
 	case ToNearestEven:
 		if r != 0 {
 			return r > 0
 		}
-		return odd
+		return q&1 != 0
 	case ToNearestAway:
 		return r >= 0
 	case ToNearestTowardZero:
@@ -251,6 +258,25 @@ func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
 	default:
 		return false
 	}
+}
+
+// needsIncBig uses all words only for round-05up. Both 2^32 and 2^64
+// are 1 modulo 5, so the sum of the word residues gives q modulo 5.
+func (m RoundingMode) needsIncBig(q *big.Int, r int, pos bool) bool {
+	if m == Round05Up {
+		var sum uint64
+		for _, w := range q.Bits() {
+			sum += uint64(w % 5)
+		}
+		return sum%5 == 0
+	}
+	return m.needsInc(q.Uint64(), r, pos)
+}
+
+// overflowToInf reports whether overflow rounds past the largest
+// finite coefficient, whose last digit is 9.
+func (m RoundingMode) overflowToInf(pos bool) bool {
+	return m.needsInc(9, 1, pos)
 }
 
 // OperatingMode dictates how the decimal approaches specific non-numeric
