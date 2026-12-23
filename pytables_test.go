@@ -315,7 +315,7 @@ func pyValueEqual(got, want *Big) bool {
 		return got.IsInf(0)
 	}
 	if want.IsNaN(0) {
-		return got.IsNaN(0) && got.IsNaN(-1) == want.IsNaN(-1) && got.Payload() == want.Payload()
+		return got.IsNaN(0) && got.IsNaN(-1) == want.IsNaN(-1) && got.PayloadDigits() == want.PayloadDigits()
 	}
 	return got.Cmp(want) == 0 && got.Scale() == want.Scale() && got.Precision() == want.Precision()
 }

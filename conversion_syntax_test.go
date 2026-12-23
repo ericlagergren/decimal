@@ -9,13 +9,13 @@ func TestConversionSyntaxNaN(t *testing.T) {
 	for _, s := range []string{
 		"", "+", "-", "Infi", "-Infinit", "+sNa",
 		"1..2", "-12e++", "123.4.5", "9Inf", "NaN123e+1", "-sNaN72.45",
-		"NaN18446744073709551616", "18446744073709551615000e--2",
+		"NaN18446744073709551616x", "18446744073709551615000e--2",
 	} {
 		for _, parse := range []func(*Big, string) (*Big, bool){(*Big).SetString, Context64.SetString} {
 			z := New(-321, 2)
 			z.Context.Conditions = Rounded
 			got, ok := parse(z, s)
-			if !ok || got != z || !z.IsNaN(1) || z.Signbit() || z.Payload() != 0 || z.Context.Conditions != Rounded|ConversionSyntax {
+			if !ok || got != z || !z.IsNaN(1) || z.Signbit() || z.PayloadDigits() != "" || z.Context.Conditions != Rounded|ConversionSyntax {
 				t.Errorf("SetString(%q) = %v, %t, flags %v, want NaN, true, rounded and conversion syntax", s, got, ok, z.Context.Conditions)
 			}
 		}

@@ -11,6 +11,7 @@ import (
 	"math/bits"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -47,13 +48,12 @@ type Big struct {
 	// Context is the decimal's unique contextual object.
 	Context Context
 
-	// unscaled is only used if the decimal is too large to fit
-	// in compact.
+	// unscaled holds the coefficient or NaN diagnostic when compact
+	// is the reserved value c.Inflated.
 	unscaled big.Int
 
-	// compact is use if the value fits into an uint64. The scale
-	// does not affect whether this field is used. If a decimal
-	// has 20 or fewer digits, this field will be used.
+	// compact holds coefficients or diagnostics below MaxUint64.
+	// The scale does not affect whether this field is used.
 	compact uint64
 
 	// exp is the negated scale, meaning
@@ -133,7 +133,7 @@ func (f form) String() string {
 	}
 }
 
-// Payload is a NaN value's payload.
+// Payload represents a NaN diagnostic that fits in a uint64.
 type Payload uint64
 
 //go:generate stringer -type Payload -linecomment
@@ -229,15 +229,25 @@ func (c Context) checkNaNs(z, x, y *Big) bool {
 	if n.IsNaN(-1) {
 		cond = InvalidOperation
 	}
-	// Keep the least significant diagnostic digits that fit. A
-	// precision of 20 or more accommodates every uint64 payload.
-	p := n.Payload()
-	if c.OperatingMode != Go && p != 0 {
-		if limit, ok := arith.Pow10(uint64(c.payloadDigits())); ok {
-			p %= Payload(limit)
+	// Keep just the low diagnostic digits that fit the operation
+	// context. Avoid constructing powers larger than the input.
+	p := n.compact
+	digits := c.payloadDigits()
+	if n.isInflated() {
+		if c.OperatingMode != Go && digits < arith.BigLength(&n.unscaled) {
+			z.unscaled.Rem(&n.unscaled, arith.BigPow10(uint64(digits)))
+			if z.unscaled.IsUint64() {
+				p = z.unscaled.Uint64()
+			}
+		} else {
+			z.unscaled.Set(&n.unscaled)
+		}
+	} else if c.OperatingMode != Go && p != 0 {
+		if limit, ok := arith.Pow10(uint64(digits)); ok {
+			p %= limit
 		}
 	}
-	c.OperatingMode.setNaNValue(z, cond, qnan|n.form&signbit, p)
+	c.OperatingMode.setNaNValue(z, cond, qnan|n.form&signbit, Payload(p))
 	return true
 }
 
@@ -565,6 +575,9 @@ func (x *Big) CmpTotalAbs(y *Big) int {
 			}
 			return -1
 		}
+		if x.isInflated() && y.isInflated() {
+			return x.unscaled.Cmp(&y.unscaled)
+		}
 		return arith.Cmp(x.compact, y.compact)
 	}
 	if y.IsNaN(0) {
@@ -603,7 +616,7 @@ func (z *Big) copyAbs(x *Big) *Big {
 		z.precision = x.Precision()
 		z.exp = x.exp
 		z.compact = x.compact
-		if x.IsFinite() && x.isInflated() {
+		if x.isInflated() && !x.IsInf(0) {
 			z.unscaled.Set(&x.unscaled)
 		}
 	}
@@ -1225,14 +1238,27 @@ func New(value int64, scale int) *Big {
 	return new(Big).SetMantScale(value, scale)
 }
 
-// Payload returns the payload of x, provided x is a NaN value.
-//
-// If x is not a NaN value, the result is undefined.
+// Payload returns the NaN diagnostic of x if it fits in a uint64.
+// It returns zero for non-NaNs, absent diagnostics and diagnostics too
+// large for a uint64. Use PayloadDigits to retrieve all the digits.
 func (x *Big) Payload() Payload {
-	if !x.IsNaN(0) {
+	if !x.IsNaN(0) || (x.isInflated() && !x.unscaled.IsUint64()) {
 		return 0
 	}
 	return Payload(x.compact)
+}
+
+// PayloadDigits returns the diagnostic digits of a NaN without leading
+// zeros. It returns the empty string for non-NaNs or an absent or zero
+// diagnostic. It is independent of the operating mode and precision.
+func (x *Big) PayloadDigits() string {
+	if !x.IsNaN(0) || x.compact == 0 {
+		return ""
+	}
+	if x.isInflated() {
+		return x.unscaled.String()
+	}
+	return strconv.FormatUint(x.compact, 10)
 }
 
 // Plus sets z to the arithmetic unary plus of x and returns z.
@@ -1892,7 +1918,11 @@ func (x *Big) validate() {
 				panic(fmt.Sprintf("BigLength (%d) != x.Precision() (%d)", bl, xp))
 			}
 		}
-	case snan, ssnan, qnan, sqnan, pinf, ninf:
+	case snan, ssnan, qnan, sqnan:
+		if x.isInflated() && (x.unscaled.Sign() < 0 || x.unscaled.IsUint64() && x.unscaled.Uint64() != c.Inflated) {
+			panic("invalid inflated NaN diagnostic")
+		}
+	case pinf, ninf:
 		// OK
 	case nan:
 		panic(x.form.String())

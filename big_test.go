@@ -241,7 +241,7 @@ func equal(x, y *Big) bool {
 	}
 	switch {
 	case x.IsNaN(0):
-		return y.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.Payload() == y.Payload()
+		return y.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.PayloadDigits() == y.PayloadDigits()
 	case x.IsInf(0):
 		return y.IsInf(0)
 	default:
