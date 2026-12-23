@@ -11,6 +11,9 @@ func (z *Big) Trim() *Big {
 // the context's exponent limit. It preserves the sign of zero and
 // leaves infinities, NaNs and existing conditions unchanged.
 func (c Context) Trim(z *Big) *Big {
+	if z == nil {
+		return c.invalidOperand(z)
+	}
 	if z.isSpecial() {
 		return z
 	}

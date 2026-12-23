@@ -6,6 +6,9 @@ import "github.com/ericlagergren/decimal/internal/c"
 // Both infinities give positive infinity. Zero gives negative infinity
 // and signals DivisionByZero.
 func (ctx Context) LogB(z, x *Big) *Big {
+	if x == nil {
+		return ctx.invalidOperand(z)
+	}
 	if ctx.CheckNaNs(z, x, nil) {
 		return z
 	}
@@ -27,6 +30,9 @@ func (z *Big) LogB(x *Big) *Big { return z.Context.LogB(z, x) }
 // Emax and the precision. A larger or nonintegral count signals
 // InvalidOperation.
 func (ctx Context) ScaleB(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return ctx.invalidOperand(z)
+	}
 	if ctx.CheckNaNs(z, x, y) {
 		return z
 	}

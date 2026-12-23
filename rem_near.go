@@ -4,6 +4,9 @@ package decimal
 // breaking ties toward the even integer. A zero result has the sign of
 // x. If n exceeds the context precision, RemNear signals DivisionImpossible.
 func (c Context) RemNear(z, x, y *Big) *Big {
+	if x == nil || y == nil {
+		return c.invalidOperand(z)
+	}
 	// The exceptional cases and the preferred exponent for zero
 	// are the same as for the ordinary remainder.
 	if !x.IsFinite() || !y.IsFinite() || x.isZero() || y.isZero() {
