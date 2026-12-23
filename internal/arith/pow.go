@@ -67,7 +67,8 @@ func PowOfTenBig(x *big.Int) bool {
 			return false
 		}
 	}
-	return PowOfTen(q.Uint64())
+	// A 20-digit coefficient can still exceed the range of uint64.
+	return q.IsUint64() && PowOfTen(q.Uint64())
 }
 
 // PowOfTen reports whether x is a power of 10.
