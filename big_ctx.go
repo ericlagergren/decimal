@@ -2494,20 +2494,15 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		return z, r
 	}
 
-	sign := (x.form & signbit) ^ (y.form & signbit)
 	if x.IsFinite() && y.IsFinite() {
 		if y.isZero() {
-			if x.isZero() {
-				// 0 / 0
-				z.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
-				r.setNaN(InvalidOperation|DivisionUndefined, qnan, quo00)
-			}
-			// x / 0
-			z.Context.Conditions |= DivisionByZero
-			r.Context.Conditions |= DivisionByZero
-			return z.SetInf(sign != 0), r.SetInf(x.Signbit())
+			return c.quoremSpecial(z, x, y, r)
 		}
 		if x.isZero() {
+			// Preserve the dividend sign when z aliases x.
+			if x == z {
+				x = new(Big).Copy(x)
+			}
 			// 0 / y
 			z.setZero((x.form^y.form)&signbit, 0)
 			r.setZero(x.form, y.exp-x.exp)
@@ -2516,34 +2511,35 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		return c.quorem(z, r, x, y)
 	}
 
-	// NaN / NaN
-	// NaN / y
-	// x / NaN
-	if z.checkNaNs(x, y, division) {
-		return z, r.Set(z)
-	}
+	return c.quoremSpecial(z, x, y, r)
+}
 
-	if x.form&inf != 0 {
-		if y.form&inf != 0 {
-			// ±Inf / ±Inf
-			z.setNaN(InvalidOperation, qnan, quoinfinf)
-			return z, r.Set(z)
-		}
-		// ±Inf / y
-		return z.SetInf(sign != 0), r.SetInf(x.form&signbit != 0)
-	}
-	// x / ±Inf
-	z.Context.Conditions |= Clamped
-	z.setZero(sign, c.etiny())
-	r.setZero(x.form&signbit, 0)
-	return z, r
+// For nonfinite operands and division by zero, the two outputs may
+// have different values and conditions. Compute the remainder in a
+// temporary before the quotient can overwrite either operand.
+func (c Context) quoremSpecial(z, x, y, r *Big) (*Big, *Big) {
+	var rem Big
+	rem.Context = r.Context
+	c.Rem(&rem, x, y)
+	c.QuoInt(z, x, y)
+	r.Context.Conditions = rem.Context.Conditions
+	return z, r.setShared(&rem)
 }
 
 func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 	m := c.RoundingMode
 	zp := c.precision()
 
-	if x.adjusted()-y.adjusted() > zp {
+	// When the adjusted exponents differ by exactly zp, the quotient
+	// fits only if |x| < |y| * 10^zp. Compare without scaling the coefficient.
+	diff := x.adjusted() - y.adjusted()
+	tooLarge := diff > zp
+	if diff == zp {
+		scaled := *y
+		scaled.exp += zp
+		tooLarge = x.CmpAbs(&scaled) >= 0
+	}
+	if tooLarge {
 		if z0 != nil {
 			z0.setNaN(DivisionImpossible, qnan, quorem_)
 		}
