@@ -116,6 +116,7 @@ func BinarySplitDynamic(ctx Context, A, P, B, Q SplitFunc) *Big {
 	//     Q = Q_l*Q_r
 	//     T = B_l*P_l*T_r + B_r*Q_r*T_l
 
+	ctx = ctx.dup()
 	currentLastTerm := uint64(16)
 	current := newState()
 	current.calculate(ctx, 0, currentLastTerm, A, P, B, Q)
@@ -137,7 +138,6 @@ func BinarySplitDynamic(ctx Context, A, P, B, Q SplitFunc) *Big {
 	}
 	var expectedLastTerm uint64
 	deltaTerm := uint64(4)
-	eps := New(1, ctx.Precision)
 
 	tmp := newState()
 
@@ -150,8 +150,9 @@ func BinarySplitDynamic(ctx Context, A, P, B, Q SplitFunc) *Big {
 			// markValue2 = T / (B * Q)
 			next.term(markValue2, ctx)
 
-			// Terms have converged.
-			if markValue1.Cmp(markValue2) == 0 {
+			// Compare the partial sums at working precision. An absolute
+			// threshold can accept a large relative error for small sums.
+			if !markValue2.IsFinite() || markValue1.Cmp(markValue2) == 0 {
 				return markValue2
 			}
 
@@ -180,12 +181,6 @@ func BinarySplitDynamic(ctx Context, A, P, B, Q SplitFunc) *Big {
 			// if not equal take the difference and figure out if we
 			// have at least one digit of ctx gained
 			ctx.Sub(diff, markValue1, markValue2)
-
-			// here's the one case where we need to do a check for
-			// something 1E-ctx if equal to or less than
-			if diff.CmpAbs(eps) < 0 {
-				return markValue2
-			}
 
 			// we want to have at least 1 digit which really means we
 			// need a change in ctx of diff of 2 or greater
@@ -417,7 +412,7 @@ func (s *apbqBinarySplitState) calculate(ctx Context, start, end uint64, A, P, B
 		// here we have something bigger so we'll do a binary split
 		// first find the mid point between the points and create the two side
 		// then do the calculations and return the value
-		m := uint64((start + end) / 2)
+		m := start + (end-start)/2
 
 		// We can reuse s as one of the states.
 		s.calculate(ctx, start, m, A, P, B, Q)
