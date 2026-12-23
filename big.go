@@ -1205,6 +1205,12 @@ func (x *Big) Payload() Payload {
 	return Payload(x.compact)
 }
 
+// Plus sets z to the arithmetic unary plus of x and returns z.
+// See Context.Plus for the treatment of signed zeros and NaNs.
+func (z *Big) Plus(x *Big) *Big {
+	return z.Context.Plus(z, x)
+}
+
 // Precision returns the number of digits in the unscaled form of
 // x.
 //

@@ -1,5 +1,5 @@
 ### Note: not all operations necessarily have identical names. For example,
-`plus` is implemented via `Set`. The operations are spread throughout the
+`minus` is implemented via `Neg`. The operations are spread throughout the
 different packages.
 
 ## Arithmetic operations
@@ -23,7 +23,7 @@ different packages.
 - [x] next-minus
 - [x] next-plus
 - [ ] next-toward
-- [x] plus # Set
+- [x] plus # Plus
 - [x] power
 - [x] quantize
 - [x] reduce

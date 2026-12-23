@@ -90,6 +90,7 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 	OpLog10:      Context.Log10,
 	OpLn:         Context.Log,
 	OpMinus:      Context.Neg,
+	OpPlus:       Context.Plus,
 	OpNextMinus:  Context.NextMinus,
 	OpNextPlus:   Context.NextPlus,
 	OpSquareRoot: Context.Sqrt,
@@ -148,7 +149,7 @@ func arity(op Op) int {
 // that boundary and every case expecting Clamped out of this subset.
 func unclampedArithmetic(c *Case) bool {
 	switch c.Op {
-	case OpAbs, OpAdd, OpSubtract, OpMinus, OpMultiply, OpDivide, OpDivideInt,
+	case OpAbs, OpAdd, OpSubtract, OpMinus, OpPlus, OpMultiply, OpDivide, OpDivideInt,
 		OpRemainder, OpFMA, OpSquareRoot, OpQuantize, OpReduce, OpMax, OpMin,
 		OpMaxMag, OpMinMag, OpCopy, OpCopyAbs, OpCopyNegate, OpCopySign,
 		OpNextMinus, OpNextPlus, OpToIntegralX:
