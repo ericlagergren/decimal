@@ -715,10 +715,18 @@ func (c Context) Ceil(z, x *Big) *Big {
 	return c.Neg(z, c.Floor(z, z.CopyNeg(x)))
 }
 
-// E sets z to the mathematical constant e and returns z.
+// E sets z to e rounded to the context precision in either operating mode.
+// An exact result is impossible with UnlimitedPrecision.
 func (c Context) E(z *Big) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
 	if c.Precision <= constPrec {
-		return c.Set(z, _E.get())
+		return c.Round(z.Copy(_E.get()))
+	}
+	const guard = 5
+	if c.Precision > MaxPrecision-guard {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 
 	var (
@@ -728,11 +736,10 @@ func (c Context) E(z *Big) *Big {
 		prev = new(Big)
 	)
 
-	ctx := c
-	ctx.Precision += 5
-	// With upward rounding, even a vanishing positive term would
-	// advance the sum by one ulp and prevent convergence.
-	ctx.RoundingMode = ToNearestEven
+	// Convergence requires rounded sums even in Go mode. Use nearest
+	// rounding and the full exponent range for the series, since the
+	// factorial can overflow the result context long before convergence.
+	ctx := Context{Precision: c.Precision + guard}
 	for i := uint64(2); sum.Cmp(prev) != 0; i++ {
 		// Use term as our intermediate storage for our
 		// factorial. SetUint64 should be marginally faster than
@@ -744,7 +751,7 @@ func (c Context) E(z *Big) *Big {
 		prev.Copy(sum)
 		ctx.Add(sum, sum, term)
 	}
-	return c.Set(z, sum)
+	return c.Round(sum)
 }
 
 // Exp sets z to e**x and returns z.
@@ -1843,8 +1850,17 @@ func (c Context) pi(z *Big) *Big {
 	return c.piChudnovskyBrothers(z)
 }
 
-// Pi sets z to the mathematical constant pi and returns z.
+// Pi sets z to pi rounded to the context precision in either operating mode.
+// An exact result is impossible with UnlimitedPrecision.
 func (c Context) Pi(z *Big) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	if c.Precision > MaxPrecision-piGuardDigits {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
+	// The cached and computed forms both contain extra digits.
+	c.OperatingMode = GDA
 	return c.pi(z)
 }
 
@@ -1924,6 +1940,8 @@ func (c Context) getPiQ() func(n uint64) *Big {
 	}
 }
 
+const piGuardDigits = 16
+
 // piChudnovskyBrothers calculates PI using binary splitting on the series
 // definition of the Chudnovsky Brothers' algorithm for computing pi.
 //
@@ -1950,7 +1968,7 @@ func (c Context) piChudnovskyBrothers(z *Big) *Big {
 	// number of iteration required will always be faster than the dynamic
 	// method of binarysplit.
 
-	calcPrec := c.Precision + 16
+	calcPrec := c.Precision + piGuardDigits
 	niters := uint64(math.Ceil(float64(calcPrec)/14)) + 1
 	ctx2 := Context{Precision: calcPrec}
 

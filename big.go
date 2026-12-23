@@ -1599,10 +1599,14 @@ func (z *Big) SetMantScale(value int64, scale int) *Big {
 // setNaN is an internal NaN-setting method that panics when the
 // OperatingMode is Go.
 func (z *Big) setNaN(c Condition, f form, p Payload) *Big {
+	return z.Context.OperatingMode.setNaN(z, c, f, p)
+}
+
+func (mode OperatingMode) setNaN(z *Big, c Condition, f form, p Payload) *Big {
 	z.form = f
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
-	if z.Context.OperatingMode == Go {
+	if mode == Go {
 		panic(ErrNaN{Msg: z.Context.Conditions.String()})
 	}
 	return z
