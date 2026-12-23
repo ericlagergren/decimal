@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
@@ -1390,7 +1391,38 @@ func (x *Big) Scale() int {
 
 // Scan implements fmt.Scanner.
 func (z *Big) Scan(state fmt.ScanState, verb rune) error {
-	return z.scan(byteReader{state})
+	// Leave whitespace and punctuation for fmt to match. A sign belongs
+	// to the token only at the start or immediately after an exponent mark.
+	sign := true
+	token, err := state.Token(true, func(r rune) bool {
+		switch {
+		case r == '+' || r == '-':
+			if !sign {
+				return false
+			}
+		case r == '.', unicode.IsDigit(r), unicode.IsLetter(r):
+		default:
+			return false
+		}
+		sign = r == 'e' || r == 'E'
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if len(token) == 0 {
+		return io.EOF
+	}
+	var v Big
+	if err := v.UnmarshalText(token); err != nil {
+		return err
+	}
+	if v.Context.Conditions&ConversionSyntax != 0 {
+		return ConversionSyntax
+	}
+	z.Copy(&v)
+	z.Context.Conditions |= v.Context.Conditions
+	return nil
 }
 
 // Set sets z to x and returns z.
