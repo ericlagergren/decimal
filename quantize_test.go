@@ -43,11 +43,12 @@ func TestQuantizeInvalidCarry(t *testing.T) {
 	for _, tc := range []struct {
 		input            string
 		scale, precision int
+		payload          Payload
 	}{
-		{"99.99", 1, 3}, // Carry exceeds precision.
-		{"99.9999999999999999999999", 1, 3},
-		{"999.9", 0, 5}, // Carry exceeds Emax.
-		{"1E+3", 0, 5},  // Already exceeds Emax.
+		{"99.99", 1, 3, quantprec}, // Carry exceeds precision.
+		{"99.9999999999999999999999", 1, 3, quantprec},
+		{"999.9", 0, 5, quantminmax}, // Carry exceeds Emax.
+		{"1E+3", 0, 5, quantminmax},  // Already exceeds Emax.
 	} {
 		c := Context{Precision: tc.precision, MinScale: -2, MaxScale: 2}
 		z, ok := new(Big).SetString(tc.input)
@@ -56,8 +57,30 @@ func TestQuantizeInvalidCarry(t *testing.T) {
 		}
 		z.Context.Conditions = Clamped
 		c.Quantize(z, tc.scale)
-		if !z.IsNaN(1) || z.Context.Conditions != Clamped|InvalidOperation {
-			t.Errorf("Quantize(%s, %d) = %s (%s), want quiet NaN (%s)", tc.input, tc.scale, z, z.Context.Conditions, Clamped|InvalidOperation)
+		if !z.IsNaN(1) || z.Payload() != tc.payload || z.Context.Conditions != Clamped|InvalidOperation {
+			t.Errorf("Quantize(%s, %d) = %s (%s, %v), want quiet NaN (%s, %v)", tc.input, tc.scale, z, z.Context.Conditions, z.Payload(), Clamped|InvalidOperation, tc.payload)
+		}
+	}
+}
+
+func TestRoundToIntIndependentOfBounds(t *testing.T) {
+	c := Context{Precision: 4, MinScale: -2, MaxScale: 2}
+	for _, tc := range []struct {
+		input, want string
+		flags       Condition
+	}{
+		{"999.9", "1000", Rounded | Inexact},
+		{"-999.9", "-1000", Rounded | Inexact},
+		{"12345.0", "12345", Rounded},
+		{"-sNaN80", "-NaN80", InvalidOperation},
+		{"NaN77", "NaN77", 0},
+		{"-Inf", "-Infinity", 0},
+	} {
+		z, _ := new(Big).SetString(tc.input)
+		z.Context.Conditions = Clamped
+		c.RoundToInt(z)
+		if z.String() != tc.want || z.Context.Conditions != tc.flags|Clamped {
+			t.Errorf("RoundToInt(%s) = %s (%v), want %s (%v)", tc.input, z, z.Context.Conditions, tc.want, tc.flags|Clamped)
 		}
 	}
 }

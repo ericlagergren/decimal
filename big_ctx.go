@@ -2195,7 +2195,11 @@ func (c Context) Quantize(z *Big, n int) *Big {
 		// Division normalizes a carry by raising the exponent. Quantize
 		// must keep the requested exponent or signal InvalidOperation.
 		if z.exp != n {
-			if z.Precision() >= c.precision() || z.adjusted() > c.emax() {
+			if z.adjusted() > c.emax() {
+				z.Context.Conditions = prev
+				return z.setNaN(InvalidOperation, qnan, quantminmax)
+			}
+			if z.Precision() >= c.precision() {
 				z.Context.Conditions = prev
 				return z.setNaN(InvalidOperation, qnan, quantprec)
 			}
@@ -2830,9 +2834,18 @@ func (c Context) round(z *Big) *Big {
 
 // RoundToInt rounds z down to an integral value.
 func (c Context) RoundToInt(z *Big) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	if z.IsNaN(-1) {
+		return z.setNaN(InvalidOperation, qnan|z.form&signbit, z.Payload())
+	}
 	if z.isSpecial() || z.exp >= 0 {
 		return z
 	}
+	// Integral rounding uses the rounding mode but ignores the context's
+	// precision and exponent bounds. A carry can add one integer digit.
+	c.MinScale, c.MaxScale = 0, 0
 	c.Precision = z.Precision()
 	return c.Quantize(z, 0)
 }
