@@ -147,22 +147,14 @@ func arity(op Op) int {
 }
 
 func skipReason(c *Case) string {
-	if _, ok := skip[c.ID]; ok {
-		return "excluded ID"
-	}
 	if c.Conditions&lostDigits != 0 {
 		return "lost digits"
 	}
 	if arity(c.Op) == 0 {
 		return c.Op.String()
 	}
-	for _, d := range c.Inputs {
-		if d != "#" && strings.HasPrefix(string(d), "#") {
-			return "encoded operand"
-		}
-	}
-	if strings.HasPrefix(string(c.Output), "#") || c.Output == NoData {
-		return "encoded or absent result"
+	if c.Output == NoData {
+		return "absent result"
 	}
 	if c.Prec > MaxPrecision || c.MaxScale > MaxScale || c.MinScale < MinScale {
 		return "architecture limits"
@@ -215,6 +207,9 @@ func evaluate(c *Case) error {
 			return checkText(c, result, x.Context.Conditions)
 		}
 	}
+	if strings.Contains(string(c.Output), "#") {
+		return checkEncoded(c, z)
+	}
 	want := WithContext(ctx)
 	if _, ok := want.SetString(string(c.Output)); !ok || want.Context.Conditions != 0 {
 		return fmt.Errorf("invalid expected decimal %q", c.Output)
@@ -246,8 +241,12 @@ func parseInputs(ctx Context, c *Case) (x, y, u *Big, err error) {
 			}
 			continue
 		}
+		s, err := fixtureLiteral(string(d))
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("invalid operand %d: %q: %w", i+1, d, err)
+		}
 		v := WithContext(ctx)
-		if _, ok := v.SetString(string(d)); !ok || v.Context.Conditions != 0 {
+		if _, ok := v.SetString(s); !ok || v.Context.Conditions != 0 {
 			return nil, nil, nil, fmt.Errorf("invalid operand %d: %q (%v)", i+1, d, v.Context.Conditions)
 		}
 		operands[i] = v
