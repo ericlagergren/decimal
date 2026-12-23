@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
@@ -208,31 +209,20 @@ func (z *Big) CheckNaNs(x, y *Big) bool {
 	return z.invalidContext(z.Context) || z.checkNaNs(x, y, 0)
 }
 
-func (z *Big) checkNaNs(x, y *Big, op Payload) bool {
-	var yform form
-	if y != nil {
-		yform = y.form
+func (z *Big) checkNaNs(x, y *Big, _ Payload) bool {
+	// Prefer the first signaling NaN, then the first quiet NaN.
+	n := x
+	if !x.IsNaN(-1) && y != nil && (y.IsNaN(-1) || !x.IsNaN(0)) {
+		n = y
 	}
-	f := (x.form | yform) & nan
-	if f == 0 {
+	if !n.IsNaN(0) {
 		return false
 	}
-
-	form := qnan
 	var cond Condition
-	if f&snan != 0 {
+	if n.IsNaN(-1) {
 		cond = InvalidOperation
-		if x.form&snan != 0 {
-			form |= (x.form & signbit)
-		} else {
-			form |= (y.form & signbit)
-		}
-	} else if x.form&nan != 0 {
-		form |= (x.form & signbit)
-	} else {
-		form |= (y.form & signbit)
 	}
-	z.setNaN(cond, form, op)
+	z.setNaN(cond, qnan|n.form&signbit, n.Payload())
 	return true
 }
 
@@ -394,58 +384,6 @@ func (x *Big) CmpAbs(y *Big) int {
 	return cmp(x, y, true)
 }
 
-func cmpInt(x *Big, y int64) int {
-	switch {
-	case x.Signbit() && y >= 0:
-		return -1
-	case !x.Signbit() && y < 0:
-		return +1
-	default:
-		return cmpAbsInt(x, y)
-	}
-}
-
-func cmpAbsInt(x *Big, y int64) int {
-	u := uint64(y)
-
-	// Same scales, so compare straight across.
-	if x.exp == 0 {
-		// If the scales are the same and x x is not compact,
-		// then by definition it's larger than y.
-		if !x.isCompact() {
-			return +1
-		}
-		return arith.Cmp(x.compact, u)
-	}
-
-	// Signs are the same and the scales differ. Compare the
-	// lengths of their integral parts; if they differ in length
-	// one number is larger.
-	// E.g.: 1234.01
-	//       1230011
-	xl := x.adjusted()
-	yl := arith.Length(u) - 1
-	if xl != yl {
-		if xl < yl {
-			return -1
-		}
-		return +1
-	}
-
-	// The length of the integral parts match. Rescale x, then
-	// compare straight across.
-	t, ok := scalex(x.compact, x.exp)
-	if !ok {
-		if x.exp > 0 {
-			// Overflow.
-			return +1
-		}
-		// Underflow.
-		return -1
-	}
-	return arith.Cmp(t, u)
-}
-
 // cmp is the implementation for both Cmp and CmpAbs.
 func cmp(x, y *Big, abs bool) int {
 	if x == y {
@@ -563,10 +501,10 @@ func cmpabs(x, y *Big) int {
 //    -sNaN
 //    -Infinity
 //    -127
-//    -1.00
 //    -1
-//    -0.000
+//    -1.00
 //    -0
+//    -0.000
 //    +0
 //    +1.2300
 //    +1.23
@@ -576,22 +514,18 @@ func cmpabs(x, y *Big) int {
 //    +NaN
 //
 func (x *Big) CmpTotal(y *Big) int {
-	if debug {
-		x.validate()
-		y.validate()
-	}
-	xs := x.ordTotal(false)
-	ys := y.ordTotal(false)
-	if xs != ys {
-		if xs > ys {
-			return +1
+	// The sign distinguishes even signed zeros. For two negatives the
+	// entire order, including exponents and NaN payloads, is reversed.
+	if x.Signbit() {
+		if !y.Signbit() {
+			return -1
 		}
-		return -1
+		return -x.CmpTotalAbs(y)
 	}
-	if xs != 0 {
-		return 0
+	if y.Signbit() {
+		return +1
 	}
-	return x.Cmp(y)
+	return x.CmpTotalAbs(y)
 }
 
 // CmpTotalAbs is like CmpTotal but instead compares the absolute
@@ -601,37 +535,33 @@ func (x *Big) CmpTotalAbs(y *Big) int {
 		x.validate()
 		y.validate()
 	}
-	xs := x.ordTotal(true)
-	ys := y.ordTotal(true)
-	if xs != ys {
-		if xs > ys {
+	if x.IsNaN(0) {
+		if !y.IsNaN(0) {
 			return +1
 		}
+		if x.IsNaN(+1) != y.IsNaN(+1) {
+			if x.IsNaN(+1) {
+				return +1
+			}
+			return -1
+		}
+		return arith.Cmp(x.compact, y.compact)
+	}
+	if y.IsNaN(0) {
 		return -1
 	}
-	if xs != 0 {
-		return 0
+	if r := cmp(x, y, true); r != 0 || !x.IsFinite() {
+		return r
 	}
-	return x.CmpAbs(y)
-}
-
-func (x *Big) ordTotal(abs bool) (r int) {
-	// -2 == -qnan
-	// -1 == -snan
-	//  0 == not nan
-	// +1 == snan
-	// +2 == qnan
-	if x.IsNaN(0) {
-		if x.IsNaN(+1) { // qnan
-			r = +2
-		} else {
-			r = +1
-		}
-		if !abs && x.Signbit() {
-			r = -r
-		}
+	// Equal finite values with different exponents have distinct
+	// representations. Compare directly to avoid subtraction overflow.
+	if x.exp < y.exp {
+		return -1
 	}
-	return r
+	if x.exp > y.exp {
+		return +1
+	}
+	return 0
 }
 
 // Copy sets z to a copy of x and returns z.
@@ -1088,12 +1018,12 @@ func (x *Big) IsFinite() bool {
 
 // IsNormal reports whether x is normal.
 func (x *Big) IsNormal() bool {
-	return x.IsFinite() && x.adjusted() >= x.Context.emin()
+	return x.IsFinite() && !x.isZero() && x.adjusted() >= x.Context.emin()
 }
 
 // IsSubnormal reports whether x is subnormal.
 func (x *Big) IsSubnormal() bool {
-	return x.IsFinite() && x.adjusted() < x.Context.emin()
+	return x.IsFinite() && !x.isZero() && x.adjusted() < x.Context.emin()
 }
 
 // IsInf reports whether x is an infinity according to sign.
@@ -1129,35 +1059,17 @@ func (x *Big) IsInt() bool {
 		return true
 	}
 
-	xp := x.Precision()
-	exp := x.exp
-
-	// 0.001
-	// 0.5
-	if -exp >= xp {
+	// A nonzero coefficient with at most scale digits is below one.
+	if x.exp <= -x.Precision() {
 		return false
 	}
-
-	// 44.00
-	// 1.000
+	scale := uint64(-x.exp)
 	if x.isCompact() {
-		for v := x.compact; v%10 == 0; v /= 10 {
-			exp++
-		}
-		// Avoid the overhead of copying x.unscaled if we know
-		// for a fact it's not an integer.
-	} else if x.unscaled.Bit(0) == 0 {
-		v := new(big.Int).Set(&x.unscaled)
-		r := new(big.Int)
-		for {
-			v.QuoRem(v, c.TenInt, r)
-			if r.Sign() != 0 {
-				break
-			}
-			exp++
-		}
+		divisor, ok := arith.Pow10(scale)
+		return ok && x.compact%divisor == 0
 	}
-	return exp >= 0
+
+	return arith.DivisibleByPowerOfTen(&x.unscaled, scale)
 }
 
 // Mantissa returns the mantissa of x and reports whether the
@@ -1188,55 +1100,63 @@ func (x *Big) MarshalText() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Max returns the greater of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Max returns the greater argument, breaking numeric ties with CmpTotal.
+// A quiet NaN is ignored when the other argument is numeric. The first
+// signaling NaN takes precedence. Arguments are never modified or rounded.
 func Max(a, b *Big) *Big {
-	v := a.Cmp(b)
-	if v >= 0 {
-		return a
-	}
-	return b
+	return extreme(a, b, false, +1)
 }
 
-// MaxAbs returns the greater of the absolute value of the provided values.
-//
-// The result is undefined if no values are provided.
+// MaxAbs returns the argument of greatest magnitude, breaking ties with
+// Max. The NaN rules are the same as for Max. At least one value is required.
 func MaxAbs(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.CmpAbs(m) > 0 {
-			m = v
-		}
+		m = extreme(m, v, true, +1)
 	}
 	return m
 }
 
-// Min returns the lesser of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Min returns the least argument, breaking numeric ties with CmpTotal.
+// The NaN rules are the same as for Max. At least one value is required.
 func Min(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.Cmp(m) < 0 {
-			m = v
-		}
+		m = extreme(m, v, false, -1)
 	}
 	return m
 }
 
-// MinAbs returns the lesser of the absolute value of the
-// provided values.
-//
-// The result is undefined if no values are provided.
+// MinAbs returns the argument of least magnitude, breaking ties with
+// Min. The NaN rules are the same as for Max. At least one value is required.
 func MinAbs(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.CmpAbs(m) < 0 {
-			m = v
-		}
+		m = extreme(m, v, true, -1)
 	}
 	return m
+}
+
+// extreme selects b if its comparison to a equals want. Keep the first
+// argument for identical representations or two NaNs of the same kind.
+func extreme(a, b *Big, abs bool, want int) *Big {
+	switch {
+	case a.IsNaN(-1), b.IsNaN(+1):
+		return a
+	case b.IsNaN(-1), a.IsNaN(+1):
+		return b
+	}
+	var r int
+	if abs {
+		r = b.CmpAbs(a)
+	}
+	if r == 0 {
+		r = b.CmpTotal(a)
+	}
+	if r == want {
+		return b
+	}
+	return a
 }
 
 // maxfor sets z to 999...n with the provided sign.
@@ -1420,9 +1340,12 @@ func (z *Big) RoundToInt() *Big {
 }
 
 // SameQuantum reports whether x and y have the same exponent
-// (scale).
+// (scale), are both infinities, or are both NaNs.
 func (x *Big) SameQuantum(y *Big) bool {
-	return x.Scale() == y.Scale()
+	if x.IsFinite() && y.IsFinite() {
+		return x.exp == y.exp
+	}
+	return x.IsInf(0) && y.IsInf(0) || x.IsNaN(0) && y.IsNaN(0)
 }
 
 // SetSignbit sets z to -z if sign is true, otherwise to +z.
@@ -1442,7 +1365,38 @@ func (x *Big) Scale() int {
 
 // Scan implements fmt.Scanner.
 func (z *Big) Scan(state fmt.ScanState, verb rune) error {
-	return z.scan(byteReader{state})
+	// Leave whitespace and punctuation for fmt to match. A sign belongs
+	// to the token only at the start or immediately after an exponent mark.
+	sign := true
+	token, err := state.Token(true, func(r rune) bool {
+		switch {
+		case r == '+' || r == '-':
+			if !sign {
+				return false
+			}
+		case r == '.', unicode.IsDigit(r), unicode.IsLetter(r):
+		default:
+			return false
+		}
+		sign = r == 'e' || r == 'E'
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if len(token) == 0 {
+		return io.EOF
+	}
+	var v Big
+	if err := v.UnmarshalText(token); err != nil {
+		return err
+	}
+	if v.Context.Conditions&ConversionSyntax != 0 {
+		return ConversionSyntax
+	}
+	z.Copy(&v)
+	z.Context.Conditions |= v.Context.Conditions
+	return nil
 }
 
 // Set sets z to x and returns z.
@@ -1787,12 +1741,35 @@ func (z *Big) Sub(x, y *Big) *Big {
 	return z.Context.Sub(z, x, y)
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON accepts a JSON number or a string in SetString format.
+// JSON null leaves z unchanged. Invalid input returns an error without
+// changing z or its context.
 func (z *Big) UnmarshalJSON(data []byte) error {
-	if len(data) >= 2 && data[0] == '"' && data[len(data)-1] == '"' {
-		data = data[1 : len(data)-1]
+	data = bytes.Trim(data, " \t\r\n")
+	switch {
+	case bytes.Equal(data, []byte("null")):
+		return nil
+	case len(data) > 0 && data[0] == '"':
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		data = []byte(s)
+	case !json.Valid(data):
+		return ConversionSyntax
 	}
-	return z.UnmarshalText(data)
+
+	// Parse into a fresh value so a preexisting ConversionSyntax flag
+	// cannot be mistaken for a failure on this input.
+	var v Big
+	if err := v.UnmarshalText(data); err != nil {
+		return err
+	}
+	if v.Context.Conditions != 0 {
+		return v.Context.Conditions
+	}
+	z.Copy(&v)
+	return nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
