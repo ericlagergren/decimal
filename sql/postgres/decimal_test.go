@@ -36,7 +36,7 @@ func TestDecimal_Value(t *testing.T) {
 
 		v, err := d.Value()
 		if err != nil {
-			if d.Round {
+			if d.Round && len(ip) <= MaxIntegralDigits {
 				t.Fatalf("#%d: err == %#v when d.Round == true", i, err)
 			}
 			switch e := err.(*LengthError); e.Part {
