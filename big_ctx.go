@@ -930,7 +930,10 @@ func (c Context) Exp(z, x *Big) *Big {
 	c = c.dup()
 	z = c.exp(z, x)
 	if z.IsFinite() && z.Sign() != 0 && z.Precision() < c.Precision {
-		s := c.Precision - z.Precision()
+		s := min(c.Precision-z.Precision(), z.exp-c.etiny())
+		if s <= 0 {
+			return c.finish(z)
+		}
 		c.shiftl(z, uint64(s))
 		z.exp -= s
 	}
@@ -950,10 +953,18 @@ func (c Context) exp(z, x *Big) *Big {
 	if t > expMax {
 		z.Context.Conditions |= Inexact | Rounded
 		if x.Signbit() {
-			z.Context.Conditions |= Subnormal | Underflow | Clamped
-			return z.SetMantScale(0, -c.etiny())
+			z.Context.Conditions |= Subnormal | Underflow
+			if c.RoundingMode.needsInc(false, -1, true) {
+				return z.setTriple(1, 0, c.etiny())
+			}
+			z.Context.Conditions |= Clamped
+			return z.setZero(0, c.etiny())
 		}
 		z.Context.Conditions |= Overflow
+		if c.Precision != UnlimitedPrecision && (c.RoundingMode == ToZero || c.RoundingMode == ToNegativeInf) {
+			maxfor(&z.unscaled, c.Precision, +1)
+			return z.SetBigMantScale(&z.unscaled, -c.etop())
+		}
 		return z.SetInf(false)
 	}
 
@@ -971,6 +982,17 @@ func (c Context) exp(z, x *Big) *Big {
 	lim.SetMantScale(limit, c.Precision+1)
 	if x.CmpAbs(lim) <= 0 {
 		z.Context.Conditions |= Rounded | Inexact
+		// A nonzero argument places exp(x) strictly on one side of
+		// one, even when the nearest result is indistinguishable.
+		if x.Signbit() {
+			if c.RoundingMode == ToZero || c.RoundingMode == ToNegativeInf {
+				maxfor(&z.unscaled, c.Precision, +1)
+				return z.SetBigMantScale(&z.unscaled, c.Precision)
+			}
+		} else if c.RoundingMode == AwayFromZero || c.RoundingMode == ToPositiveInf {
+			arith.Add(&z.unscaled, arith.BigPow10(uint64(c.Precision-1)), 1)
+			return z.SetBigMantScale(&z.unscaled, c.Precision-1)
+		}
 		return z.SetMantScale(1, 0)
 	}
 
