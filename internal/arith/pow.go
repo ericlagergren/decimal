@@ -51,24 +51,22 @@ func storeBigTable(x *[]*big.Int) {
 	bigPow10Tab.Store(x)
 }
 
-// PowOfTenBig reports whether x is a power of 10.
-func PowOfTenBig(x *big.Int) bool {
-	if x.Bit(0) != 0 {
-		return x.Cmp(c.OneInt) == 0
+// PowOfTenBig reports whether x is a power of ten. The caller supplies
+// the decimal digit count of the positive coefficient x.
+func PowOfTenBig(x *big.Int, digits int) bool {
+	// The only candidate is 10^n. It has exactly n factors of two.
+	n := uint(digits - 1)
+	if x.TrailingZeroBits() != n {
+		return false
 	}
-	if x.Sign() == 0 {
-		return true
+	// Reuse a cached power when available. A single comparison should
+	// not populate the table with every smaller power.
+	if tab := loadBigTable(); n < uint(len(tab)) {
+		return x.Cmp(tab[n]) == 0
 	}
-	q := new(big.Int).Set(x)
-	r := new(big.Int)
-	for len := BigLength(x); len > 20; len-- {
-		q.QuoRem(q, c.TenInt, r)
-		if r.Sign() != 0 {
-			return false
-		}
-	}
-	// A 20-digit coefficient can still exceed the range of uint64.
-	return q.IsUint64() && PowOfTen(q.Uint64())
+	var power big.Int
+	power.Exp(c.TenInt, new(big.Int).SetUint64(uint64(n)), nil)
+	return x.Cmp(&power) == 0
 }
 
 // PowOfTen reports whether x is a power of 10.
