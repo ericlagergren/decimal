@@ -2243,92 +2243,101 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		return c.fix(z.setZero(sign, x.exp-y.exp))
 	}
 
-	var (
-		ideal = x.exp - y.exp // preferred exponent.
-		m     = c.RoundingMode
-		yp    = y.Precision() // stored since we might decrement it.
-		zp    = c.precision() // stored because of overhead.
-	)
-	if zp == UnlimitedPrecision {
+	ideal := x.exp - y.exp
+	m, prec := c.RoundingMode, c.precision()
+	if prec == UnlimitedPrecision {
 		m = unnecessary
-		zp = x.Precision() + int(math.Ceil(10*float64(yp)/3))
+		prec = x.Precision() + int(math.Ceil(10*float64(y.Precision())/3))
 	}
 
+	// Find the quotient's adjusted exponent before rounding. Equal
+	// significands give an exact power of ten, not an extra digit.
+	adj := x.adjusted() - y.adjusted()
+	var xb, yb *big.Int
 	if x.isCompact() && y.isCompact() {
-		if cmpNorm(x.compact, x.Precision(), y.compact, yp) {
-			yp--
+		if cmpNorm(y.compact, y.Precision(), x.compact, x.Precision()) {
+			adj--
 		}
+	} else {
+		xb, yb = &x.unscaled, &y.unscaled
+		if x.isCompact() {
+			xb = new(big.Int).SetUint64(x.compact)
+		} else if y.isCompact() {
+			yb = new(big.Int).SetUint64(y.compact)
+		}
+		if cmpNormBig(&z.unscaled, yb, y.Precision(), xb, x.Precision()) {
+			adj--
+		}
+	}
 
-		shift := zp + yp - x.Precision()
-		z.exp = (x.exp - y.exp) - shift
-		expadj := ideal - z.exp
-		if shift > 0 {
-			if sx, ok := arith.MulPow10(x.compact, uint64(shift)); ok {
-				if z.quo(m, sx, x.form, y.compact, y.form) && expadj > 0 {
-					c.simpleReduce(z)
-				}
-				return z
-			}
-			xb := z.unscaled.SetUint64(x.compact)
-			xb = arith.MulBigPow10(xb, xb, uint64(shift))
-			yb := new(big.Int).SetUint64(y.compact)
-			rb := new(big.Int)
-			if z.quoBig(m, xb, x.form, yb, y.form, rb) && expadj > 0 {
-				c.simpleReduce(z)
-			}
-			return z
-		}
-		if shift < 0 {
-			if sy, ok := arith.MulPow10(y.compact, uint64(-shift)); ok {
-				if z.quo(m, x.compact, x.form, sy, y.form) && expadj > 0 {
-					c.simpleReduce(z)
-				}
-				return z
-			}
-			yb := z.unscaled.SetUint64(y.compact)
-			yb = arith.MulBigPow10(yb, yb, uint64(-shift))
-			xb := new(big.Int).SetUint64(x.compact)
-			rb := new(big.Int)
-			if z.quoBig(m, xb, x.form, yb, y.form, rb) && expadj > 0 {
-				c.simpleReduce(z)
-			}
-			return z
-		}
-		if z.quo(m, x.compact, x.form, y.compact, y.form) && expadj > 0 {
-			c.simpleReduce(z)
+	// Avoid constructing a huge denominator for values below half
+	// the smallest representable unit.
+	if adj < c.etiny()-1 {
+		z.setZero(sign, c.etiny())
+		z.Context.Conditions |= Subnormal | Underflow | Inexact | Rounded
+		if m.needsInc(false, -1, sign == 0) {
+			z.compact = 1
+		} else {
+			z.Context.Conditions |= Clamped
 		}
 		return z
 	}
 
-	xb, yb := &x.unscaled, &y.unscaled
-	if x.isCompact() {
-		xb = new(big.Int).SetUint64(x.compact)
-	} else if y.isCompact() {
-		yb = new(big.Int).SetUint64(y.compact)
+	// Divide once at the final exponent. Rounding first to prec digits
+	// and then to Etiny can turn a non-tie into a tie.
+	exp := max(adj-prec+1, c.etiny())
+	shift := ideal - exp
+	z.exp = exp
+	var exact bool
+	if xb == nil {
+		sx, sy, ok := x.compact, y.compact, true
+		if shift > 0 {
+			sx, ok = arith.MulPow10(sx, uint64(shift))
+		} else if shift < 0 {
+			sy, ok = arith.MulPow10(sy, uint64(-shift))
+		}
+		if ok {
+			exact = z.quo(m, sx, x.form, sy, y.form)
+		} else {
+			xb = new(big.Int).SetUint64(x.compact)
+			yb = new(big.Int).SetUint64(y.compact)
+		}
 	}
-
-	if cmpNormBig(&z.unscaled, xb, x.Precision(), yb, yp) {
-		yp--
+	if xb != nil {
+		if shift > 0 {
+			xb = arith.MulBigPow10(alias(&z.unscaled, yb), xb, uint64(shift))
+		} else if shift < 0 {
+			yb = arith.MulBigPow10(alias(&z.unscaled, xb), yb, uint64(-shift))
+		}
+		var r big.Int
+		exact = z.quoBig(m, xb, x.form, yb, y.form, &r)
 	}
-
-	shift := zp + yp - x.Precision()
-	z.exp = (x.exp - y.exp) - shift
-
-	var tmp *big.Int
-	if shift > 0 {
-		tmp = alias(&z.unscaled, yb)
-		xb = arith.MulBigPow10(tmp, xb, uint64(shift))
-	} else if shift < 0 {
-		tmp = alias(&z.unscaled, xb)
-		yb = arith.MulBigPow10(tmp, yb, uint64(-shift))
+	if z.isSpecial() {
+		return z
 	}
-
-	expadj := ideal - z.exp
-	var r big.Int
-	if z.quoBig(m, xb, x.form, yb, y.form, &r) && expadj > 0 {
-		c.simpleReduce(z)
+	if exact {
+		if exp < ideal {
+			c.reduceTo(z, ideal)
+		} else if exp > ideal {
+			z.Context.Conditions |= Rounded
+		}
 	}
-	return z
+	if adj < c.emin() {
+		z.Context.Conditions |= Subnormal
+		if !exact {
+			z.Context.Conditions |= Underflow
+			if z.isZero() {
+				z.Context.Conditions |= Clamped
+			}
+			// A subnormal has room for a carry digit. Undo the
+			// normalization performed by quo and quoBig.
+			if z.exp > exp {
+				c.shiftl(z, 1)
+				z.exp = exp
+			}
+		}
+	}
+	return c.fix(z)
 }
 
 func (z *Big) quo(m RoundingMode, x uint64, xneg form, y uint64, yneg form) bool {
@@ -2464,7 +2473,7 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 		if z.Precision() > c.precision() {
 			return z.setNaN(DivisionImpossible, qnan, quointprec)
 		}
-		return z
+		return c.fix(z)
 	}
 
 	// NaN / NaN
@@ -2646,12 +2655,11 @@ func (c Context) Reduce(z *Big) *Big {
 		z.validate()
 	}
 	c.Round(z)
-	return c.simpleReduce(z)
+	return c.reduceTo(z, c.emax())
 }
 
-// simpleReduce is the same as Reduce, but it does not round
-// prior to reducing.
-func (c Context) simpleReduce(z *Big) *Big {
+// reduceTo removes trailing zeros without raising the exponent past limit.
+func (c Context) reduceTo(z *Big, limit int) *Big {
 	if z.isSpecial() {
 		// Same semantics as plus(z), i.e. z+0.
 		z.checkNaNs(z, z, reduction)
@@ -2670,7 +2678,7 @@ func (c Context) simpleReduce(z *Big) *Big {
 		}
 
 		var r big.Int
-		for z.precision >= 20 {
+		for z.precision >= 20 && z.exp+6 <= limit {
 			z.unscaled.QuoRem(&z.unscaled, cst.OneMillionInt, &r)
 			if r.Sign() != 0 {
 				// TODO(eric): which is less expensive? Copying
@@ -2689,7 +2697,7 @@ func (c Context) simpleReduce(z *Big) *Big {
 			}
 		}
 
-		for z.precision >= 20 {
+		for z.precision >= 20 && z.exp < limit {
 			z.unscaled.QuoRem(&z.unscaled, cst.TenInt, &r)
 			if r.Sign() != 0 {
 				z.unscaled.Mul(&z.unscaled, cst.TenInt)
@@ -2709,11 +2717,11 @@ func (c Context) simpleReduce(z *Big) *Big {
 		z.compact = z.unscaled.Uint64()
 	}
 
-	for ; z.compact >= 10000 && z.compact%10000 == 0; z.precision -= 4 {
+	for ; z.exp+4 <= limit && z.compact >= 10000 && z.compact%10000 == 0; z.precision -= 4 {
 		z.compact /= 10000
 		z.exp += 4
 	}
-	for ; z.compact%10 == 0; z.precision-- {
+	for ; z.exp < limit && z.compact%10 == 0; z.precision-- {
 		z.compact /= 10
 		z.exp++
 	}
@@ -2743,7 +2751,7 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		}
 		if x.isZero() {
 			// 0 / y
-			return z.setZero(x.form&signbit, min(x.exp, y.exp))
+			return c.fix(z.setZero(x.form&signbit, min(x.exp, y.exp)))
 		}
 		// TODO(eric): See if we can get rid of tmp. See issue
 		// #72.
