@@ -2163,42 +2163,59 @@ func (c Context) Quantize(z *Big, n int) *Big {
 		return z
 	}
 
+	if z.adjusted() > c.emax() {
+		return z.setNaN(InvalidOperation, qnan, quantminmax)
+	}
 	shift := z.exp - n
 	if z.Precision()+shift > c.precision() {
 		return z.setNaN(InvalidOperation, qnan, quantprec)
 	}
 
 	z.exp = n
-	if shift == 0 {
-		return z
-	}
-
-	if shift < 0 {
-		z.Context.Conditions |= Rounded
-	}
-
-	m := c.RoundingMode
-	neg := z.form & signbit
-	if z.isCompact() {
-		if shift > 0 {
-			if zc, ok := arith.MulPow10(z.compact, uint64(shift)); ok {
-				return z.setTriple(zc, neg, n)
-			}
-			// shift < 0
-		} else if yc, ok := arith.Pow10(uint64(-shift)); ok {
-			z.quo(m, z.compact, neg, yc, 0)
-			return z
-		}
-		z.unscaled.SetUint64(z.compact)
-		z.compact = cst.Inflated
-	}
-
 	if shift > 0 {
-		arith.MulBigPow10(&z.unscaled, &z.unscaled, uint64(shift))
-		z.precision = arith.BigLength(&z.unscaled)
-	} else {
-		var r big.Int
-		z.quoBig(m, &z.unscaled, neg, arith.BigPow10(uint64(-shift)), 0, &r)
+		c.shiftl(z, uint64(shift))
+	} else if shift < 0 {
+		prev := z.Context.Conditions
+		z.Context.Conditions |= Rounded
+		m := c.RoundingMode
+		neg := z.form & signbit
+		switch {
+		case -shift > z.Precision():
+			// All digits lie below the rounding digit.
+			z.setZero(neg, n)
+			if m.needsInc(false, -1, neg == 0) {
+				z.compact = 1
+			}
+			z.Context.Conditions |= Inexact
+		case z.isCompact() && arith.Safe(uint64(-shift)):
+			y, _ := arith.Pow10(uint64(-shift))
+			z.quo(m, z.compact, neg, y, 0)
+		default:
+			if z.isCompact() {
+				z.unscaled.SetUint64(z.compact)
+			}
+			var r big.Int
+			z.quoBig(m, &z.unscaled, neg, arith.BigPow10(uint64(-shift)), 0, &r)
+		}
+
+		// Division normalizes a carry by raising the exponent. Quantize
+		// must keep the requested exponent or signal InvalidOperation.
+		if z.exp != n {
+			if z.adjusted() > c.emax() {
+				z.Context.Conditions = prev
+				return z.setNaN(InvalidOperation, qnan, quantminmax)
+			}
+			if z.Precision() >= c.precision() {
+				z.Context.Conditions = prev
+				return z.setNaN(InvalidOperation, qnan, quantprec)
+			}
+			c.shiftl(z, 1)
+			z.exp = n
+		}
+	}
+	// Quantize can signal Subnormal, but never Underflow.
+	if !z.isZero() && z.adjusted() < c.emin() {
+		z.Context.Conditions |= Subnormal
 	}
 	return z
 }
@@ -2827,9 +2844,18 @@ func (c Context) round(z *Big) *Big {
 
 // RoundToInt rounds z down to an integral value.
 func (c Context) RoundToInt(z *Big) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	if z.IsNaN(-1) {
+		return z.setNaN(InvalidOperation, qnan|z.form&signbit, z.Payload())
+	}
 	if z.isSpecial() || z.exp >= 0 {
 		return z
 	}
+	// Integral rounding uses the rounding mode but ignores the context's
+	// precision and exponent bounds. A carry can add one integer digit.
+	c.MinScale, c.MaxScale = 0, 0
 	c.Precision = z.Precision()
 	return c.Quantize(z, 0)
 }
