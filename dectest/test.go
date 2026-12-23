@@ -89,16 +89,6 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 	OpSquareRoot: Context.Sqrt,
 }
 
-// The package extrema functions select an operand without modifying it.
-// Apply arithmetic NaN handling only after selection, so a lone quiet NaN
-// can be ignored and a selected signaling NaN is quieted in the result.
-func setExtreme(ctx Context, z, selected *Big) *Big {
-	if z.CheckNaNs(selected, nil) {
-		return z
-	}
-	return ctx.Set(z, selected)
-}
-
 var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpAdd: Context.Add,
 	OpCopySign: func(_ Context, z, x, y *Big) *Big {
@@ -107,16 +97,16 @@ var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpDivide:    Context.Quo,
 	OpDivideInt: Context.QuoInt,
 	OpMax: func(ctx Context, z, x, y *Big) *Big {
-		return setExtreme(ctx, z, Max(x, y))
+		return ctx.Set(z, Max(x, y))
 	},
 	OpMaxMag: func(ctx Context, z, x, y *Big) *Big {
-		return setExtreme(ctx, z, MaxAbs(x, y))
+		return ctx.Set(z, MaxAbs(x, y))
 	},
 	OpMin: func(ctx Context, z, x, y *Big) *Big {
-		return setExtreme(ctx, z, Min(x, y))
+		return ctx.Set(z, Min(x, y))
 	},
 	OpMinMag: func(ctx Context, z, x, y *Big) *Big {
-		return setExtreme(ctx, z, MinAbs(x, y))
+		return ctx.Set(z, MinAbs(x, y))
 	},
 	OpMultiply:  Context.Mul,
 	OpPower:     Context.Pow,
