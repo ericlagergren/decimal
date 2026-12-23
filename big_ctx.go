@@ -3250,10 +3250,24 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 // SetString sets z to the value of s, returning z and a bool
 // indicating success.
 //
-// See Big.SetString for valid formats.
+// See Big.SetString for valid formats. In GDA mode a NaN literal
+// must use NaN or sNaN and its payload, excluding leading zeros,
+// must fit the context precision. Otherwise ConversionSyntax is set.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
 	if _, ok := z.SetString(s); !ok {
 		return nil, false
+	}
+	if c.OperatingMode == GDA && z.IsNaN(0) {
+		// Big.SetString also accepts the extended qNaN spelling.
+		if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+			s = s[1:]
+		}
+		explicitQuiet := len(s) > 0 && (s[0] == 'q' || s[0] == 'Q')
+		limit, fits := arith.Pow10(uint64(c.precision()))
+		if explicitQuiet || (fits && uint64(z.Payload()) >= limit) {
+			z.SetNaN(false)
+			z.Context.Conditions |= ConversionSyntax
+		}
 	}
 	return c.finish(z), true
 }
