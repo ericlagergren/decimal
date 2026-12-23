@@ -209,31 +209,20 @@ func (z *Big) CheckNaNs(x, y *Big) bool {
 	return z.invalidContext(z.Context) || z.checkNaNs(x, y, 0)
 }
 
-func (z *Big) checkNaNs(x, y *Big, op Payload) bool {
-	var yform form
-	if y != nil {
-		yform = y.form
+func (z *Big) checkNaNs(x, y *Big, _ Payload) bool {
+	// Prefer the first signaling NaN, then the first quiet NaN.
+	n := x
+	if !x.IsNaN(-1) && y != nil && (y.IsNaN(-1) || !x.IsNaN(0)) {
+		n = y
 	}
-	f := (x.form | yform) & nan
-	if f == 0 {
+	if !n.IsNaN(0) {
 		return false
 	}
-
-	form := qnan
 	var cond Condition
-	if f&snan != 0 {
+	if n.IsNaN(-1) {
 		cond = InvalidOperation
-		if x.form&snan != 0 {
-			form |= (x.form & signbit)
-		} else {
-			form |= (y.form & signbit)
-		}
-	} else if x.form&nan != 0 {
-		form |= (x.form & signbit)
-	} else {
-		form |= (y.form & signbit)
 	}
-	z.setNaN(cond, form, op)
+	z.setNaN(cond, qnan|n.form&signbit, n.Payload())
 	return true
 }
 
