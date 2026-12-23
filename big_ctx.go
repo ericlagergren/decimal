@@ -1795,9 +1795,9 @@ func (c Context) NextMinus(z, x *Big) *Big {
 	}
 
 	c.RoundingMode = ToNegativeInf
-	c.Set(z, x)
+	old := z.Context.Conditions
 	c.Sub(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
-	z.Context.Conditions &= c.Conditions
+	z.Context.Conditions = old
 	return z
 }
 
@@ -1825,9 +1825,9 @@ func (c Context) NextPlus(z, x *Big) *Big {
 	}
 
 	c.RoundingMode = ToPositiveInf
-	c.Set(z, x)
+	old := z.Context.Conditions
 	c.Add(z, x, new(Big).SetMantScale(1, -c.etiny()+1))
-	z.Context.Conditions &= c.Conditions
+	z.Context.Conditions = old
 	return z
 }
 
