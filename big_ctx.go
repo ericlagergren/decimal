@@ -341,15 +341,40 @@ func (c Context) Acos(z, x *Big) *Big {
 		return z.SetUint64(0)
 	}
 
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
+	if x.isZero() {
+		return c.pi2(z)
+	}
 
-	// Acos(x) = pi/2 - arcsin(x)
+	ctx := Context{Precision: c.precision() + 2*defaultExtraPrecision}
+	if x.CmpAbs(ptFive.get()) > 0 {
+		neg := x.Signbit()
+		ctx.acosNearOne(z, x)
+		if neg {
+			var pi Big
+			ctx.Sub(z, ctx.pi(&pi), z)
+		}
+		return c.finish(z)
+	}
 
+	// For |x| <= 1/2, subtracting asin(x) from pi/2 is well conditioned.
 	pi2 := ctx.pi2(getDec(ctx))
 	ctx.Sub(z, pi2, ctx.Asin(z, x))
 	putDec(pi2)
 	return c.finish(z)
+}
+
+// acosNearOne computes acos(|x|) for 1/2 < |x| < 1. The half-angle
+// identity preserves the distance to the endpoint even when x*x
+// would round to one. For y = |x|, acos(y) = 2 atan(sqrt((1-y)/(1+y))).
+func (c Context) acosNearOne(z, x *Big) {
+	var den Big
+	z.CopyAbs(x)
+	c.Add(&den, one.get(), z)
+	c.Sub(z, one.get(), z)
+	c.Quo(z, z, &den)
+	c.Sqrt(z, z)
+	c.Atan(z, z)
+	c.Mul(z, z, two.get())
 }
 
 // Asin returns the arcsine, in radians, of x.
@@ -380,28 +405,34 @@ func (c Context) Asin(z, x *Big) *Big {
 		return z.SetNaN(false)
 	}
 
-	if cmp1 == 0 {
+	if x.isZero() {
+		return z.setZero(x.form&signbit, 0)
+	}
+
+	ctx := Context{Precision: c.precision() + 2*defaultExtraPrecision}
+	if cmpHalf := x.CmpAbs(ptFive.get()); cmpHalf >= 0 {
 		neg := x.Signbit()
-		return c.pi2(z).SetSignbit(neg)
+		switch {
+		case cmp1 == 0:
+			ctx.pi2(z)
+		case cmpHalf == 0:
+			ctx.Quo(z, ctx.pi(z), six.get())
+		default:
+			var pi2 Big
+			ctx.acosNearOne(z, x)
+			ctx.Sub(z, ctx.pi2(&pi2), z)
+		}
+		return c.finish(z.SetSignbit(neg))
 	}
 
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
-	// Asin(x) = 2 * atan(x / (1 + sqrt(1 - x*x)))
-
-	if z == x {
-		x = getDec(c).Copy(x)
-		defer putDec(x)
-	}
-	c.Mul(z, x, x)           //                            x*x
-	ctx.Sub(z, one.get(), z) //                        1 - x*x
-	ctx.Sqrt(z, z)           //                   sqrt(1 - x*x)
-	ctx.Add(z, one.get(), z) //               1 + sqrt(1 - x*x)
-	ctx.Quo(z, x, z)         //          x / (1 + sqrt(1 - x*x))
-	ctx.Atan(z, z)           //     atan(x / (1 + sqrt(1 - x*x)))
-	ctx.Mul(z, z, two.get()) // 2 * atan(x / (1 + sqrt(1 - x*x)))
-
+	// For |x| < 1/2, asin(x) = atan(x / sqrt(1 - x*x)).
+	// Keep the denominator separate so z may alias x.
+	var den Big
+	den.CopyNeg(x)
+	ctx.FMA(&den, x, &den, one.get())
+	ctx.Sqrt(&den, &den)
+	ctx.Quo(z, x, &den)
+	ctx.Atan(z, z)
 	return c.finish(z)
 }
 
@@ -425,13 +456,16 @@ func (c Context) Atan(z, x *Big) *Big {
 		return z
 	}
 
-	if x.IsInf(0) {
-		neg := x.Signbit()
-		return c.pi2(z).SetSignbit(neg)
-	}
-
 	ctx := c.dup()
 	ctx.Precision += defaultExtraPrecision
+	if x.IsInf(0) {
+		neg := x.Signbit()
+		return c.finish(ctx.pi2(z).SetSignbit(neg))
+	}
+
+	if x.isZero() {
+		return z.setZero(x.form&signbit, 0)
+	}
 
 	// Reduce negative arguments by symmetry before choosing a segment.
 	if x.Sign() < 0 {
@@ -459,7 +493,7 @@ func (c Context) Atan(z, x *Big) *Big {
 	// set 2: 1 < value               // then result = pi/2 - result
 	switch segment {
 	case 1:
-		piOver6 := c.pi(tmp) // clobber _2p
+		piOver6 := ctx.pi(tmp) // clobber _2p
 		ctx.Quo(piOver6, piOver6, six.get())
 		ctx.Add(z, piOver6, z)
 	case 2:
