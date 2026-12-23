@@ -1767,12 +1767,35 @@ func (z *Big) Sub(x, y *Big) *Big {
 	return z.Context.Sub(z, x, y)
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON accepts a JSON number or a string in SetString format.
+// JSON null leaves z unchanged. Invalid input returns an error without
+// changing z or its context.
 func (z *Big) UnmarshalJSON(data []byte) error {
-	if len(data) >= 2 && data[0] == '"' && data[len(data)-1] == '"' {
-		data = data[1 : len(data)-1]
+	data = bytes.Trim(data, " \t\r\n")
+	switch {
+	case bytes.Equal(data, []byte("null")):
+		return nil
+	case len(data) > 0 && data[0] == '"':
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		data = []byte(s)
+	case !json.Valid(data):
+		return ConversionSyntax
 	}
-	return z.UnmarshalText(data)
+
+	// Parse into a fresh value so a preexisting ConversionSyntax flag
+	// cannot be mistaken for a failure on this input.
+	var v Big
+	if err := v.UnmarshalText(data); err != nil {
+		return err
+	}
+	if v.Context.Conditions != 0 {
+		return v.Context.Conditions
+	}
+	z.Copy(&v)
+	return nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
