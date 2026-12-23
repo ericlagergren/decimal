@@ -100,6 +100,24 @@ func PowOfTen(x uint64) bool {
 	}
 }
 
+// DivisibleByPowerOfTen reports whether 10^scale divides the positive x.
+func DivisibleByPowerOfTen(x *big.Int, scale uint64) bool {
+	// Divisibility by 10^scale requires at least scale factors of two.
+	if uint64(x.TrailingZeroBits()) < scale {
+		return false
+	}
+	var r big.Int
+	if tab := loadBigTable(); scale < uint64(len(tab)) {
+		return r.Rem(x, tab[scale]).Sign() == 0
+	}
+
+	// Only the factors of five remain to check. Compute one divisor
+	// without extending the shared table of powers of ten.
+	var divisor big.Int
+	divisor.Exp(c.FiveInt, new(big.Int).SetUint64(scale), nil)
+	return r.Rem(x, &divisor).Sign() == 0
+}
+
 // BigPow10 computes 10**n.
 //
 // The returned *big.Int must not be modified.

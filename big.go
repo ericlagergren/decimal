@@ -1059,35 +1059,17 @@ func (x *Big) IsInt() bool {
 		return true
 	}
 
-	xp := x.Precision()
-	exp := x.exp
-
-	// 0.001
-	// 0.5
-	if -exp >= xp {
+	// A nonzero coefficient with at most scale digits is below one.
+	if x.exp <= -x.Precision() {
 		return false
 	}
-
-	// 44.00
-	// 1.000
+	scale := uint64(-x.exp)
 	if x.isCompact() {
-		for v := x.compact; v%10 == 0; v /= 10 {
-			exp++
-		}
-		// Avoid the overhead of copying x.unscaled if we know
-		// for a fact it's not an integer.
-	} else if x.unscaled.Bit(0) == 0 {
-		v := new(big.Int).Set(&x.unscaled)
-		r := new(big.Int)
-		for {
-			v.QuoRem(v, c.TenInt, r)
-			if r.Sign() != 0 {
-				break
-			}
-			exp++
-		}
+		divisor, ok := arith.Pow10(scale)
+		return ok && x.compact%divisor == 0
 	}
-	return exp >= 0
+
+	return arith.DivisibleByPowerOfTen(&x.unscaled, scale)
 }
 
 // Mantissa returns the mantissa of x and reports whether the
