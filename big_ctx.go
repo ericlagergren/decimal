@@ -1734,9 +1734,9 @@ func (c Context) mul(z, x, y *Big) *Big {
 		return z
 	}
 
-	if (x.IsInf(0) && !y.isZero()) ||
-		(y.IsInf(0) && !x.isZero()) ||
-		(y.IsInf(0) && x.IsInf(0)) {
+	// At least one operand is infinite. Only finite operands can be
+	// tested for zero, even when both operands alias the destination.
+	if !(x.IsFinite() && x.isZero() || y.IsFinite() && y.isZero()) {
 		// ±Inf * y
 		// x * ±Inf
 		// ±Inf * ±Inf
