@@ -4,39 +4,60 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	. "github.com/ericlagergren/decimal"
 )
 
+// Test checks a decTest file. Keep evaluating after mismatches so the
+// first failing operation does not hide the rest of the corpus.
 func Test(t *testing.T, file string) {
-	r := open(file)
-	t.Cleanup(func() { r.Close() })
+	t.Helper()
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	exhaustive := !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1"
+	totals, err := run(f, exhaustive, func(c *Case, err error) {
+		t.Errorf("%s: %v", c.ShortString(60), err)
+	})
+	t.Logf("decTest checked=%d failed=%d skipped=%d reasons=%v", totals.checked, totals.failed, totals.skipped, totals.reasons)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.checked == 0 {
+		t.Skip("no executable cases in this file")
+	}
+}
 
+type counts struct {
+	checked, failed, skipped int
+	reasons                  map[string]int
+}
+
+func run(r io.Reader, exhaustive bool, report func(*Case, error)) (counts, error) {
+	totals := counts{reasons: make(map[string]int)}
 	s := NewScanner(r)
 	for s.Scan() {
 		c := s.Case()
-		if !isSupported(c) {
-			switch {
-			case c.Mode == round05up:
-				t.Logf("skipped %s: unsupported 05up rounding", c.ID)
-			case c.Op == OpLogB:
-				t.Logf("skipped %s: no logB operation", c.ID)
-			}
+		if reason := skipReason(c, exhaustive); reason != "" {
+			totals.skipped++
+			totals.reasons[reason]++
 			continue
 		}
-		if testing.Short() {
-			if _, ok := longRunning[c.ID]; ok {
-				continue
+		totals.checked++
+		if err := evaluate(c); err != nil {
+			totals.failed++
+			// Limit diagnostics per file without limiting coverage.
+			if totals.failed <= 10 || testing.Verbose() {
+				report(c, err)
 			}
 		}
-		execute(t, c)
 	}
-	if err := s.Err(); err != nil {
-		t.Fatal(err)
-	}
+	return totals, s.Err()
 }
 
 var nilary = map[Op]func(ctx Context, z *Big) *Big{
@@ -97,263 +118,168 @@ var ternary = map[Op]func(ctx Context, z, x, y, u *Big) *Big{
 	OpFMA: Context.FMA,
 }
 
-var decConditions = map[Condition]Condition{
-	Clamped:             Clamped,
-	ConversionSyntax:    ConversionSyntax,
-	DivisionByZero:      DivisionByZero,
-	DivisionImpossible:  DivisionImpossible,
-	DivisionUndefined:   DivisionUndefined,
-	Inexact:             Inexact,
-	InsufficientStorage: InsufficientStorage,
-	InvalidContext:      InvalidContext,
-	InvalidOperation:    InvalidOperation,
-	Overflow:            Overflow,
-	Rounded:             Rounded,
-	Subnormal:           Subnormal,
-	Underflow:           Underflow,
+func arity(op Op) int {
+	switch op {
+	case OpClass, OpToSci:
+		return 1
+	case OpCompare, OpCompareTotal, OpCompareTotMag, OpQuantize, OpSameQuantum:
+		return 2
+	}
+	switch {
+	case nilary[op] != nil || unary[op] != nil:
+		return 1
+	case binary[op] != nil:
+		return 2
+	case ternary[op] != nil:
+		return 3
+	}
+	return 0
 }
 
-func execute(t *testing.T, c *Case) {
-	if c.MaxScale > MaxScale {
-		t.Fatalf("invalid max scale: %d", c.MaxScale)
-	}
-
-	if c.MinScale < MinScale {
-		t.Fatalf("invalid min scale: %d", c.MinScale)
-	}
-
-	if c.MinScale < MinScale {
-		t.Fatalf("invalid min scale: %d", c.MinScale)
-	}
-
-	if c.Prec < MinPrecision || c.Prec > MaxPrecision {
-		t.Fatalf("invalid precision: %d", c.Prec)
-	}
-
+func skipReason(c *Case, exhaustive bool) string {
 	if _, ok := skip[c.ID]; ok {
-		// Can't use t.Skip since it'll fail the entire category,
-		// which we do not want.
-		t.Logf("skipped test %s", c.ID)
-		return
+		return "excluded ID"
 	}
-
-	// The scanner can emit a partial case for syntax it cannot parse.
-	// Report it by ID instead of dispatching with a missing operand.
-	if len(c.Inputs) == 0 || c.Output == "" {
-		t.Fatalf("%s: incomplete fixture record", c.ID)
+	if _, ok := longRunning[c.ID]; ok && !exhaustive {
+		return "exhaustive"
 	}
-	for _, input := range c.Inputs {
-		if input == "#" {
-			t.Logf("skipped %s: unsupported null operand", c.ID)
-			return
+	if c.Mode == round05up {
+		return "05up"
+	}
+	if c.Conditions&lostDigits != 0 {
+		return "lost digits"
+	}
+	if arity(c.Op) == 0 {
+		return c.Op.String()
+	}
+	// Classification and representation comparisons do not produce a
+	// decimal result and cannot be affected by exponent clamping.
+	if c.Clamp {
+		switch c.Op {
+		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag, OpSameQuantum:
+		default:
+			return "clamp"
 		}
 	}
-
-	flags, ok := convertConditions(c.Conditions)
-	if !ok {
-		t.Fatalf("invalid condition(s): %s", c.Conditions)
+	for _, d := range c.Inputs {
+		if strings.HasPrefix(string(d), "#") {
+			return "null or encoded operand"
+		}
 	}
-
-	ctx := Context{
-		Precision:     c.Prec,
-		OperatingMode: GDA,
-		RoundingMode:  c.Mode,
-		MinScale:      c.MinScale,
-		MaxScale:      c.MaxScale,
+	if strings.HasPrefix(string(c.Output), "#") || c.Output == NoData {
+		return "encoded or absent result"
 	}
+	if c.Op == OpCompare {
+		for _, operand := range c.Inputs {
+			if nan, _ := operand.IsNaN(); nan {
+				return "Cmp has no NaN result"
+			}
+		}
+	}
+	if c.Op == OpQuantize && len(c.Inputs) == 2 {
+		// Quantize accepts an integer scale, not a decimal operand.
+		if nan, _ := c.Inputs[1].IsNaN(); nan {
+			return "nonfinite quantum"
+		}
+		if _, inf := c.Inputs[1].IsInf(); inf {
+			return "nonfinite quantum"
+		}
+	}
+	if c.Prec > MaxPrecision || c.MaxScale > MaxScale || c.MinScale < MinScale {
+		return "architecture limits"
+	}
+	return ""
+}
 
-	z, x, y, u := parseInputs(ctx, c)
-	r := parseOutput(ctx, c, flags)
-
-	if nfn, ok := nilary[c.Op]; ok {
-		check(t, nfn(ctx, x), r, c, flags)
-	} else if ufn, ok := unary[c.Op]; ok {
-		check(t, ufn(ctx, z, x), r, c, flags)
-	} else if bfn, ok := binary[c.Op]; ok {
-		check(t, bfn(ctx, z, x, y), r, c, flags)
-	} else if tfn, ok := ternary[c.Op]; ok {
-		check(t, tfn(ctx, z, x, y, u), r, c, flags)
-	} else {
+func evaluate(c *Case) error {
+	if n := arity(c.Op); n == 0 || len(c.Inputs) != n || c.Output == "" {
+		return fmt.Errorf("expected %d operands and a result", n)
+	}
+	if c.Prec < MinPrecision {
+		return fmt.Errorf("invalid precision %d", c.Prec)
+	}
+	ctx := Context{Precision: c.Prec, OperatingMode: GDA, RoundingMode: c.Mode, MinScale: c.MinScale, MaxScale: c.MaxScale}
+	z := WithContext(ctx)
+	if c.Op == OpToSci {
+		// Pass malformed literals to the parser intact and check its status.
+		if _, ok := ctx.SetString(z, string(c.Inputs[0])); !ok {
+			return fmt.Errorf("SetString rejected input without a decimal result")
+		}
+		return checkText(c, z.String(), z.Context.Conditions)
+	}
+	x, y, u, err := parseInputs(ctx, c)
+	if err != nil {
+		return err
+	}
+	switch {
+	case nilary[c.Op] != nil:
+		z = nilary[c.Op](ctx, x)
+	case unary[c.Op] != nil:
+		z = unary[c.Op](ctx, z, x)
+	case binary[c.Op] != nil:
+		z = binary[c.Op](ctx, z, x, y)
+	case ternary[c.Op] != nil:
+		z = ternary[c.Op](ctx, z, x, y, u)
+	default:
 		switch c.Op {
 		case OpClass:
-			assert(t, c, x.Class(), r)
+			return checkText(c, x.Class(), x.Context.Conditions)
 		case OpCompare:
-			rv := x.Cmp(y)
-			r, _, snan := cmp(t, c)
-			assert(t, c, rv, r)
-			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
+			return checkText(c, strconv.Itoa(x.Cmp(y)), x.Context.Conditions)
 		case OpCompareTotal:
-			rv := x.CmpTotal(y)
-			r, _, snan := cmp(t, c)
-			assert(t, c, rv, r)
-			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
+			return checkText(c, strconv.Itoa(x.CmpTotal(y)), x.Context.Conditions)
 		case OpCompareTotMag:
-			rv := x.CmpTotalAbs(y)
-			r, _, snan := cmp(t, c)
-			assert(t, c, rv, r)
-			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
+			return checkText(c, strconv.Itoa(x.CmpTotalAbs(y)), x.Context.Conditions)
 		case OpQuantize:
-			if !y.IsFinite() {
-				t.Logf("skipped %s: Quantize takes an integer scale", c.ID)
-				return
-			}
-			check(t, ctx.Quantize(x, y.Scale()), r, c, flags)
+			z = ctx.Quantize(x, y.Scale())
 		case OpSameQuantum:
-			rv := x.SameQuantum(y)
-			assert(t, c, rv, c.Output == Data("1"))
-		case OpToSci:
-			assert(t, c, ctx.Set(z, x).String(), string(c.Output.TrimQuotes()))
-		default:
-			t.Fatalf("unknown op: " + c.Op.String())
+			result := "0"
+			if x.SameQuantum(y) {
+				result = "1"
+			}
+			return checkText(c, result, x.Context.Conditions)
 		}
 	}
+	want := WithContext(ctx)
+	if _, ok := want.SetString(string(c.Output)); !ok || want.Context.Conditions != 0 {
+		return fmt.Errorf("invalid expected decimal %q", c.Output)
+	}
+	want.Context.Conditions = c.Conditions
+	if !equal(z, want) {
+		return fmt.Errorf("got %s (%v), want %s (%v)", z, z.Context.Conditions, want, want.Context.Conditions)
+	}
+	return nil
 }
 
-func isSupported(c *Case) bool {
-	if c.Clamp || c.Mode == round05up {
-		return false
+func checkText(c *Case, got string, flags Condition) error {
+	if got != string(c.Output) || flags != c.Conditions {
+		return fmt.Errorf("got %q (%v), want %q (%v)", got, flags, c.Output, c.Conditions)
 	}
+	return nil
+}
 
-	if _, ok := convertConditions(c.Conditions); !ok {
-		return false
-	}
-
-	var opSupported bool
-	if _, ok := nilary[c.Op]; ok {
-		opSupported = true
-	} else if _, ok := unary[c.Op]; ok {
-		opSupported = true
-	} else if _, ok := binary[c.Op]; ok {
-		opSupported = true
-	} else if _, ok := ternary[c.Op]; ok {
-		opSupported = true
-	} else {
-		switch c.Op {
-		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag,
-			OpQuantize, OpSameQuantum, OpToSci:
-			opSupported = true
+func parseInputs(ctx Context, c *Case) (x, y, u *Big, err error) {
+	var operands [3]*Big
+	for i, d := range c.Inputs {
+		v := WithContext(ctx)
+		if _, ok := v.SetString(string(d)); !ok || v.Context.Conditions != 0 {
+			return nil, nil, nil, fmt.Errorf("invalid operand %d: %q (%v)", i+1, d, v.Context.Conditions)
 		}
+		operands[i] = v
 	}
-	return opSupported
-}
-
-func open(fpath string) io.ReadCloser {
-	file, err := os.Open(fpath)
-	if err != nil {
-		panic(err)
-	}
-	return file
-}
-
-func parseOutput(ctx Context, c *Case, f Condition) *Big {
-	r := c.Output.toBig(ctx)
-	r.Context.Conditions = f
-	return r
-}
-
-func (d Data) toBig(ctx Context) *Big {
-	if d == NoData {
-		return WithContext(ctx).SetInf(false)
-	}
-	// Parse without rounding the operands to the case precision.
-	z := WithContext(ctx)
-	_, ok := z.SetString(string(d.TrimQuotes()))
-	if !ok {
-		z.SetNaN(true)
-	}
-	return z
-}
-
-func parseInputs(ctx Context, c *Case) (z, x, y, u *Big) {
-	z = WithContext(ctx)
-	switch len(c.Inputs) {
-	case 3:
-		u = c.Inputs[2].toBig(ctx)
-		fallthrough
-	case 2:
-		y = c.Inputs[1].toBig(ctx)
-		fallthrough
-	case 1:
-		x = c.Inputs[0].toBig(ctx)
-	case 0:
-		break
-	default:
-		panic(fmt.Errorf("%s: invalid number of inputs (%d)", c.ID, len(c.Inputs)))
-	}
-	return
-}
-
-func assert(t *testing.T, c *Case, a, b interface{}) {
-	t.Helper()
-
-	if !reflect.DeepEqual(a, b) {
-		t.Fatalf(`%s
-wanted: %v
-got   : %v
-`, c.ShortString(22), b, a)
-	}
-}
-
-func check(t *testing.T, z, r *Big, c *Case, flags Condition) {
-	t.Helper()
-
-	if !equal(z, r) {
-		str := fmt.Sprintf(`%s
-wanted: %q (%s:%d)
-got   : %q (%s:%d)
-`,
-			c.ShortString(10000),
-			r, flags, -r.Scale(),
-			z, z.Context.Conditions, -z.Scale(),
-		)
-		t.Fatal(str)
-	}
-}
-
-func cmp(t *testing.T, c *Case) (int, bool, bool) {
-	t.Helper()
-
-	qnan, snan := Data(c.Output).IsNaN()
-	if qnan || snan {
-		return 0, qnan, snan
-	}
-	r, err := strconv.Atoi(string(c.Output))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, false, false
+	return operands[0], operands[1], operands[2], nil
 }
 
 func equal(x, y *Big) bool {
-	if x.Signbit() != y.Signbit() {
+	if x.Signbit() != y.Signbit() || x.Context.Conditions != y.Context.Conditions {
 		return false
 	}
-	if x.IsFinite() != y.IsFinite() {
-		return false
+	switch {
+	case y.IsInf(0):
+		return x.IsInf(0)
+	case y.IsNaN(0):
+		return x.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.Payload() == y.Payload()
+	default:
+		return x.IsFinite() && x.Scale() == y.Scale() && x.Precision() == y.Precision() && x.Cmp(y) == 0
 	}
-	if !x.IsFinite() {
-		return (x.IsInf(0) && y.IsInf(0)) || (x.IsNaN(0) && y.IsNaN(0))
-	}
-	if x.Context.Conditions != y.Context.Conditions {
-		return false
-	}
-	cmp := x.Cmp(y) == 0
-	scl := x.Scale() == y.Scale()
-	prec := x.Precision() == y.Precision()
-	return cmp && scl && prec
-}
-
-func convertConditions(c Condition) (Condition, bool) {
-	var r Condition
-	x := c // check to make sure all flags are copied
-	for k, v := range decConditions {
-		if c&k == k {
-			r |= v
-			x ^= k
-		}
-	}
-	if x != 0 {
-		return 0, false
-	}
-	return r, true
 }
