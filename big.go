@@ -206,10 +206,17 @@ func (z *Big) Canonical(x *Big) *Big {
 // GDA specification. The argument y may be nil. It reports
 // whether either condition is a NaN.
 func (z *Big) CheckNaNs(x, y *Big) bool {
-	return z.invalidContext(z.Context) || z.checkNaNs(x, y, 0)
+	return z.Context.CheckNaNs(z, x, y)
 }
 
-func (z *Big) checkNaNs(x, y *Big, _ Payload) bool {
+// CheckNaNs reports whether c is invalid or either operand is NaN.
+// It sets z to the resulting quiet NaN and records any conditions.
+// The second operand may be nil. In Go mode a NaN raises ErrNaN.
+func (c Context) CheckNaNs(z, x, y *Big) bool {
+	return z.invalidContext(c) || c.checkNaNs(z, x, y)
+}
+
+func (c Context) checkNaNs(z, x, y *Big) bool {
 	// Prefer the first signaling NaN, then the first quiet NaN.
 	n := x
 	if !x.IsNaN(-1) && y != nil && (y.IsNaN(-1) || !x.IsNaN(0)) {
@@ -222,7 +229,15 @@ func (z *Big) checkNaNs(x, y *Big, _ Payload) bool {
 	if n.IsNaN(-1) {
 		cond = InvalidOperation
 	}
-	z.setNaN(cond, qnan|n.form&signbit, n.Payload())
+	// Keep the least significant diagnostic digits that fit. A
+	// precision of 20 or more accommodates every uint64 payload.
+	p := n.Payload()
+	if c.OperatingMode == GDA && p != 0 {
+		if limit, ok := arith.Pow10(uint64(c.precision())); ok {
+			p %= Payload(limit)
+		}
+	}
+	c.OperatingMode.setNaN(z, cond, qnan|n.form&signbit, p)
 	return true
 }
 
@@ -317,6 +332,11 @@ func (z *Big) Add(x, y *Big) *Big {
 //    +Infinity
 //
 func (x *Big) Class() string {
+	return x.Context.Class(x)
+}
+
+// Class is like Big.Class but uses c's minimum exponent.
+func (c Context) Class(x *Big) string {
 	if x.IsNaN(0) {
 		if x.IsNaN(+1) {
 			return "NaN"
@@ -330,7 +350,7 @@ func (x *Big) Class() string {
 		if x.isZero() {
 			return "-Zero"
 		}
-		if x.IsSubnormal() {
+		if c.IsSubnormal(x) {
 			return "-Subnormal"
 		}
 		return "-Normal"
@@ -341,7 +361,7 @@ func (x *Big) Class() string {
 	if x.isZero() {
 		return "+Zero"
 	}
-	if x.IsSubnormal() {
+	if c.IsSubnormal(x) {
 		return "+Subnormal"
 	}
 	return "+Normal"
@@ -1018,12 +1038,22 @@ func (x *Big) IsFinite() bool {
 
 // IsNormal reports whether x is normal.
 func (x *Big) IsNormal() bool {
-	return x.IsFinite() && !x.isZero() && x.adjusted() >= x.Context.emin()
+	return x.Context.IsNormal(x)
+}
+
+// IsNormal is like Big.IsNormal but uses c's minimum exponent.
+func (c Context) IsNormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() >= c.emin()
 }
 
 // IsSubnormal reports whether x is subnormal.
 func (x *Big) IsSubnormal() bool {
-	return x.IsFinite() && !x.isZero() && x.adjusted() < x.Context.emin()
+	return x.Context.IsSubnormal(x)
+}
+
+// IsSubnormal is like Big.IsSubnormal but uses c's minimum exponent.
+func (c Context) IsSubnormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() < c.emin()
 }
 
 // IsInf reports whether x is an infinity according to sign.
@@ -1605,10 +1635,14 @@ func (z *Big) SetMantScale(value int64, scale int) *Big {
 // setNaN is an internal NaN-setting method that panics when the
 // OperatingMode is Go.
 func (z *Big) setNaN(c Condition, f form, p Payload) *Big {
+	return z.Context.OperatingMode.setNaN(z, c, f, p)
+}
+
+func (mode OperatingMode) setNaN(z *Big, c Condition, f form, p Payload) *Big {
 	z.form = f
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
-	if z.Context.OperatingMode == Go {
+	if mode == Go {
 		panic(ErrNaN{Msg: z.Context.Conditions.String()})
 	}
 	return z
