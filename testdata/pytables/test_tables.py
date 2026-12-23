@@ -21,6 +21,53 @@ class PythonTables(unittest.TestCase):
             self.assertEqual(decimal.Decimal("4E+286").sqrt(), decimal.Decimal("2E+143"))
             self.assertFalse(any(ctx.flags.values()))
 
+    def test_directed_transcendentals(self):
+        D = decimal.Decimal
+        with decimal.localcontext() as ctx, patch.dict(os.environ, {"DECIMAL_DIRECTED_REFERENCE": "1"}):
+            ctx.prec = 3
+            for method, lower, upper in (
+                (D(1).exp, "2.71", "2.72"),
+                (D("0.5").ln, "-0.694", "-0.693"),
+                (D(2).log10, "0.301", "0.302"),
+                # exp(x) is just above 1, requiring more than 16 extra digits.
+                (D("1e-60").exp, "1.00", "1.01"),
+            ):
+                for mode, want in ((decimal.ROUND_FLOOR, lower), (decimal.ROUND_CEILING, upper)):
+                    ctx.rounding = mode
+                    ctx.clear_flags()
+                    result = tables.transcendental(method)
+                    self.assertEqual(result.as_tuple(), D(want).as_tuple())
+                    self.assertEqual({f for f in ctx.flags if ctx.flags[f]},
+                                     {decimal.Rounded, decimal.Inexact})
+            ctx.clear_flags()
+            self.assertEqual(tables.transcendental(D(100).log10), D(2))
+            self.assertFalse(any(ctx.flags.values()))
+
+    def test_directed_exponent_limits(self):
+        D = decimal.Decimal
+        with decimal.localcontext() as ctx:
+            ctx.prec, ctx.Emax, ctx.Emin = 3, 2, -2
+            ctx.clear_traps()
+            for mode, large, small in (
+                (decimal.ROUND_DOWN, "999", "0.0000"),
+                (decimal.ROUND_UP, "Infinity", "0.0001"),
+            ):
+                ctx.rounding = mode
+                ctx.clear_flags()
+                self.assertEqual(tables.directed_reference(D(100).exp), D(large))
+                self.assertTrue(ctx.flags[decimal.Overflow])
+                ctx.clear_flags()
+                self.assertEqual(tables.directed_reference(D(-100).exp).as_tuple(),
+                                 D(small).as_tuple())
+                self.assertTrue(ctx.flags[decimal.Underflow])
+                self.assertEqual(ctx.flags[decimal.Clamped], D(small).is_zero())
+
+    def test_native_default(self):
+        with decimal.localcontext() as ctx, patch.dict(os.environ, {"DECIMAL_DIRECTED_REFERENCE": ""}):
+            ctx.prec = 3
+            ctx.rounding = decimal.ROUND_DOWN
+            self.assertEqual(tables.transcendental(decimal.Decimal(1).exp), decimal.Decimal("2.72"))
+
     def test_mode_coverage_and_replay(self):
         cwd = Path.cwd()
         with tempfile.TemporaryDirectory() as directory:
