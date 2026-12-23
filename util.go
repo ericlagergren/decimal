@@ -109,7 +109,7 @@ func (z *Big) invalidContext(c Context) bool {
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpgtu)
 	case c.RoundingMode >= unnecessary:
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxrmode)
-	case c.OperatingMode > Go:
+	case c.OperatingMode > GDAWithDiagnostics:
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxomode)
 	case c.MaxScale > MaxScale:
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsgtu)

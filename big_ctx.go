@@ -2959,7 +2959,7 @@ func (c Context) Round(z *Big) *Big {
 
 func (c Context) finish(z *Big) *Big {
 	c.fix(z)
-	if c.OperatingMode != GDA {
+	if c.OperatingMode == Go {
 		return z
 	}
 	return c.round(z)
@@ -3189,6 +3189,10 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 // must use NaN or sNaN and its payload, excluding leading zeros,
 // must fit the context precision. Otherwise ConversionSyntax is set.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
+	// Both GDA modes use the same literal grammar and payload limits.
+	if c.OperatingMode == GDAWithDiagnostics {
+		c.OperatingMode = GDA
+	}
 	if _, ok := z.SetString(s); !ok {
 		return nil, false
 	}
