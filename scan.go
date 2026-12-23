@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"bytes"
 	"io"
 	"math"
 
@@ -275,9 +276,13 @@ Loop:
 	}
 
 	if big || z.compact == c.Inflated {
-		z.unscaled.SetString(string(buf), 10)
+		// Overflow implies at least one nonzero digit. Count the digits
+		// directly instead of constructing a power of ten in BigLength.
+		// Keep the original buffer length for the scale below.
+		digits := bytes.TrimLeft(buf, "0")
+		z.unscaled.SetString(string(digits), 10)
 		z.compact = c.Inflated
-		z.precision = arith.BigLength(&z.unscaled)
+		z.precision = len(digits)
 	} else {
 		z.precision = arith.Length(z.compact)
 	}
