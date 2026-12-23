@@ -1263,7 +1263,7 @@ func (c Context) Log10(z, x *Big) *Big {
 	if x.isCompact() {
 		tpow = arith.PowOfTen(x.compact)
 	} else {
-		tpow = arith.PowOfTenBig(&x.unscaled)
+		tpow = arith.PowOfTenBig(&x.unscaled, x.Precision())
 	}
 	if tpow {
 		z.SetMantScale(int64(x.adjusted()), 0)
