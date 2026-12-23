@@ -894,7 +894,7 @@ func (c Context) E(z *Big) *Big {
 		prev.Copy(sum)
 		ctx.Add(sum, sum, term)
 	}
-	return ctx.Set(z, sum)
+	return c.Set(z, sum)
 }
 
 // Exp sets z to e**x and returns z.
@@ -923,6 +923,8 @@ func (c Context) Exp(z, x *Big) *Big {
 		return z.SetUint64(1)
 	}
 
+	// Use the effective precision for argument reduction and guard digits.
+	c = c.dup()
 	z = c.exp(z, x)
 	if z.IsFinite() && z.Sign() != 0 && z.Precision() < c.Precision {
 		s := c.Precision - z.Precision()
@@ -952,13 +954,18 @@ func (c Context) exp(z, x *Big) *Big {
 		return z.SetInf(false)
 	}
 
-	// |x| <= 9 * 10**-(prec + 1)
+	// Just below 1 the spacing is ten times finer than just above it.
+	// For negative x, exp(x) > 1 + x, so half a unit is safe.
 	lim := z
 	if lim == x {
 		lim = getDec(c)
 		defer putDec(lim)
 	}
-	lim.SetMantScale(9, c.Precision+1)
+	limit := int64(9)
+	if x.Signbit() {
+		limit = 5
+	}
+	lim.SetMantScale(limit, c.Precision+1)
 	if x.CmpAbs(lim) <= 0 {
 		z.Context.Conditions |= Rounded | Inexact
 		return z.SetMantScale(1, 0)
@@ -1019,10 +1026,9 @@ func (c Context) expSmall(z *Big, t int) *Big {
 
 // expLarge returns exp(z) using continued fractions.
 func (c Context) expLarge(z *Big, t int) *Big {
-	c.Precision += t + 3
-	if c.Precision < 10 {
-		c.Precision = 10
-	}
+	// Keep extra digits through the recurrence and exponentiation.
+	// Rounding the convergent too early can create a false midpoint.
+	c.Precision += t + 8
 	g := expg{
 		ctx: c,
 		z:   z,
