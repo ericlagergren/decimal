@@ -3045,17 +3045,39 @@ func (c Context) smallAngle(z, x *Big, tangent bool) *Big {
 	digits := max(x.Precision(), c.precision())
 	if x.adjusted() < -(digits/2 + 2) {
 		delta := New(1, digits+2-x.adjusted())
-		delta.CopySign(delta, x)
-		if tangent {
-			return c.Add(z, x, delta)
+		sign := x.form
+		if !tangent {
+			sign ^= signbit
 		}
-		return c.Sub(z, x, delta)
+		z.form = c.add(z, x, x.form, delta, sign)
+		return c.finishAngle(z)
 	}
 
-	// sin(x) = x - x^3/3! + x^5/5! - ...
-	// Keep the intermediate powers outside the caller's scale limits.
-	ctx := Context{Precision: c.precision() + 2*defaultExtraPrecision}
-	var sum, term, x2, divisor Big
+	// A higher-order correction can be lost even when the cubic
+	// term survives. Retry if a perturbation of the last two working
+	// digits could change the rounded value or subnormal status.
+	for p := digits + 2*defaultExtraPrecision; p <= MaxPrecision; p *= 2 {
+		ctx := Context{Precision: p}
+		var sum, lo, hi Big
+		ctx.angleSeries(&sum, x, tangent)
+		if !sum.IsFinite() {
+			return z.setNaN(InvalidOperation, qnan, sin)
+		}
+		delta := New(1, p-3-sum.adjusted())
+		c.finishAngle(ctx.Sub(&lo, &sum, delta))
+		c.finishAngle(ctx.Add(&hi, &sum, delta))
+		if lo.Cmp(&hi) == 0 && lo.Context.Conditions == hi.Context.Conditions {
+			z.Context.Conditions |= lo.Context.Conditions
+			return z.Copy(&lo)
+		}
+	}
+	return z.setNaN(InvalidOperation|InsufficientStorage, qnan, sin)
+}
+
+// angleSeries evaluates sin(x) = x - x^3/3! + x^5/5! - ... with
+// intermediate powers outside the caller's scale limits.
+func (ctx Context) angleSeries(sum, x *Big, tangent bool) {
+	var term, x2, divisor Big
 	ctx.Mul(&x2, x, x)
 	x2.CopyNeg(&x2)
 	term.Copy(x)
@@ -3063,16 +3085,43 @@ func (c Context) smallAngle(z, x *Big, tangent bool) *Big {
 	for n := uint64(2); ; n += 2 {
 		ctx.Mul(&term, &term, &x2)
 		ctx.Quo(&term, &term, divisor.SetUint64(n*(n+1)))
-		ctx.Add(&sum, &sum, &term)
+		ctx.Add(sum, sum, &term)
 		if !term.IsFinite() || term.isZero() || term.adjusted() < sum.adjusted()-ctx.Precision {
 			break
 		}
 	}
 	if tangent {
-		ctx.Quo(&sum, &sum, ctx.Cos(&x2, x))
+		ctx.Quo(sum, sum, ctx.Cos(&x2, x))
 	}
+}
+
+// finishAngle rounds a nonzero small-angle result once. For subnormals
+// the unit in the last place is fixed, even across a carry.
+func (c Context) finishAngle(z *Big) *Big {
 	z.Context.Conditions |= Inexact | Rounded
-	return c.Set(z, &sum)
+	if z.adjusted() >= c.emin() {
+		return c.round(z)
+	}
+
+	tiny := c.etiny()
+	z.Context.Conditions |= Subnormal | Underflow
+	if z.adjusted() < tiny {
+		// Distinguish the two sides of half a unit before discarding
+		// the entire coefficient. This also avoids a huge divisor.
+		cmp := z.CmpAbs(New(5, 1-tiny))
+		if c.RoundingMode.needsInc(false, cmp, !z.Signbit()) {
+			return z.setTriple(1, z.form, tiny)
+		}
+		z.Context.Conditions |= Clamped
+		return z.setZero(z.form, tiny)
+	}
+
+	c.Quantize(z, -tiny)
+	if z.exp > tiny {
+		c.shiftl(z, 1)
+		z.exp = tiny
+	}
+	return z
 }
 
 // Sub sets z to x - y and returns z.

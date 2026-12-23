@@ -59,3 +59,46 @@ func TestSinTanSignedZero(t *testing.T) {
 		}
 	}
 }
+
+func TestSmallAngleRounding(t *testing.T) {
+	const normal = Inexact | Rounded
+	const tiny = normal | Underflow | Subnormal
+	for _, tc := range []struct {
+		ctx             Context
+		mode            RoundingMode
+		input, sin, tan string
+		flags           Condition
+	}{
+		{Context{Precision: 3}, ToZero, "1.000000000e-5", "0.00000999", "0.0000100", normal},
+		{Context{Precision: 3}, AwayFromZero, "-1.000000000e-5", "-0.0000100", "-0.0000101", normal},
+		{Context{Precision: 3}, ToNearestEven, "1.235000000e-5", "0.0000123", "0.0000124", normal},
+		// The cubic correction is exact at 34 digits. The positive
+		// fifth-order term decides the last digit for both functions.
+		{Context128, ToPositiveInf, "1.2345e-10", "1.234499999999999999996864390060626E-10", "1.234500000000000000006271219878751E-10", normal},
+		{Context64, AwayFromZero, "1e-500", "1E-398", "1E-398", tiny},
+		{Context64, ToNegativeInf, "-1e-500", "-1E-398", "-1E-398", tiny},
+		{Context64, ToPositiveInf, "-1e-500", "-0E-398", "-0E-398", tiny},
+		{Context64, ToNearestEven, "5e-399", "0E-398", "1E-398", tiny},
+		{Context64, ToNearestAway, "-5e-399", "-0E-398", "-1E-398", tiny},
+		{Context64, ToZero, "1e-398", "0E-398", "1E-398", tiny},
+		{Context64, ToNearestEven, "9.5e-398", "9E-398", "1.0E-397", tiny},
+	} {
+		c := tc.ctx
+		c.RoundingMode = tc.mode
+		for _, op := range []struct {
+			name string
+			fn   func(*Big, *Big) *Big
+			want string
+		}{{"Sin", c.Sin, tc.sin}, {"Tan", c.Tan, tc.tan}} {
+			x, _ := new(Big).SetString(tc.input)
+			z := op.fn(x, x)
+			flags := tc.flags
+			if op.want == "0E-398" || op.want == "-0E-398" {
+				flags |= Clamped
+			}
+			if z.String() != op.want || z.Context.Conditions != flags {
+				t.Errorf("%s, %s(%s) = %s (%v), want %s (%v)", tc.mode, op.name, tc.input, z, z.Context.Conditions, op.want, flags)
+			}
+		}
+	}
+}
