@@ -1,0 +1,67 @@
+-- Local vectors for ordinary test runs. Exercise the real decTest reader.
+precision: 9
+maxExponent: 99
+minExponent: -99
+rounding: half_even
+
+core001 add 1.20 3.4 -> 4.60
+core002 subtract -9.10 -3.1 -> -6.00
+core003 multiply -2.0 1.50 -> -3.000
+core004 divide 1 8 -> 0.125
+core005 divide 1 3 -> 0.333333333 Inexact Rounded
+core006 divideint -7 3 -> -2
+core007 remainder -7 3 -> -1
+core008 divide 1 -0 -> -Infinity Division_by_zero
+core009 abs -12.30 -> 12.30
+core010 minus 1.234 -> -1.234
+core011 compare -3 -4 -> 1
+core012 compare 2.00 2 -> 0
+core013 copy -0.00 -> -0.00
+core014 copyabs -0.0 -> 0.0
+core015 copynegate -Inf -> Infinity
+core016 copysign 1.25 -2 -> -1.25
+core017 samequantum 1.00 3.50 -> 1
+core018 samequantum 1.00 3.5 -> 0
+core019 reduce 1.23000 -> 1.23
+core020 squareroot 144 -> 12
+core021 power -2 3 -> -8
+core022 quantize 1.26 1.0 -> 1.3 Inexact Rounded
+core023 max -3 2 -> 2
+core024 minmag 5 -4 -> -4
+core025 copy NaN42 -> NaN42
+core026 copy -sNaN77 -> -sNaN77
+core027 ln 1 -> 0
+core028 log10 100 -> 2
+core029 exp 0 -> 1
+
+precision: 3
+core030 apply 1.245 -> 1.24 Inexact Rounded
+core031 apply 1.255 -> 1.26 Inexact Rounded
+core032 fma 1.25 1.25 -1.56 -> 0.0025
+core033 apply 9.995 -> 10.0 Inexact Rounded
+core034 apply 1.2000 -> 1.20 Rounded
+rounding: down
+core035 apply -1.239 -> -1.23 Inexact Rounded
+rounding: ceiling
+core036 apply 1.231 -> 1.24 Inexact Rounded
+rounding: floor
+core037 apply -1.231 -> -1.24 Inexact Rounded
+rounding: half_up
+core038 apply 1.245 -> 1.25 Inexact Rounded
+rounding: half_down
+core039 apply -1.245 -> -1.24 Inexact Rounded
+
+precision: 34
+rounding: half_even
+core040 add 18446744073709551614 1 -> 18446744073709551615
+core041 subtract 18446744073709551616 1 -> 18446744073709551615
+core042 multiply 10000000000000000001 9 -> 90000000000000000009
+core043 comparetotal -Infinity 0 -> -1
+core044 comparetotmag -2 1 -> 1
+
+precision: 3
+rounding: up
+core045 apply -1.231 -> -1.24 Inexact Rounded
+core046 divide 1 6 -> 0.167 Inexact Rounded
+core047 multiply -0.00 3.0 -> -0.000
+core048 remainder 7 -3 -> 1
