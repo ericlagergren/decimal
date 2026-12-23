@@ -1999,6 +1999,14 @@ func (c Context) Pow(z, x, y *Big) *Big {
 	}
 
 	if integral {
+		// An unscaled ±1 needs only the parity of y. A positive
+		// exponent makes y even, however many digits it represents.
+		// Keep scaled bases such as 1.00 on the usual path so that
+		// positive powers retain their preferred exponent.
+		if x.exp == 0 && x.compact == 1 {
+			neg := x.Signbit() && y.exp <= 0 && y.Int(nil).Bit(0) != 0
+			return z.SetUint64(1).SetSignbit(neg)
+		}
 		old := z.Context.Conditions
 		c.powInt(z, x, y)
 		// The finite, nonzero power may already have overflowed or
