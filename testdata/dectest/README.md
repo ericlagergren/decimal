@@ -22,7 +22,10 @@ DECIMAL_REQUIRE_FIXTURES=1 go test -count=1 -short -v -run '^TestDecTests$' .
 
 Without external files TestDecTests skips by default. A partial corpus
 runs the files present. DECIMAL_REQUIRE_FIXTURES=1 requires 144 files,
-including four index files. The script checks the archive SHA-256 before
+including four index files. On 64-bit systems, a required full run also
+checks that exactly 65,127 records ran and none were skipped. A focused
+subtest selection still runs just the selected files. Some bounds exceed
+the exponent range on 32-bit systems. The script checks the archive SHA-256 before
 extracting the .decTest files, which Git ignores.
 
 The runner lists checked, failed and skipped cases per file. A strict
@@ -31,6 +34,15 @@ even when the mathematical result agrees. Unsupported operations and modes
 are reported as skips. The short run includes large exponent gaps in
 integer division and remainder, directed powers and powers of one with
 large integer exponents. It exercises the same cases as the full GDA run.
+
+## Format-dependent records
+
+A lone # is a null reference. The runner passes nil to the corresponding
+Go operation. Hexadecimal operands and results use the internal decimal32,
+decimal64 and decimal128 DPD codec. Copies retain noncanonical encoding
+bits, while arithmetic results must match canonical bits. Conversion into
+a result format can set additional flags after an operation. Typed literals
+such as 64#1E+384 are converted at the specified width.
 
 ## NaN comparisons
 
