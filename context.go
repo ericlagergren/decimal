@@ -63,6 +63,10 @@ type Context struct {
 	// An exact fold-down appends coefficient zeros and signals Clamped.
 	// Clamped NaNs have at most precision-1 diagnostic digits.
 	Clamp bool
+
+	// MinScaleSet and MaxScaleSet distinguish an explicit zero bound
+	// from the default. Nonzero bounds are always in effect.
+	MinScaleSet, MaxScaleSet bool
 }
 
 // dup returns the Context, but with a non-zero Precision.
@@ -80,14 +84,14 @@ func (c Context) precision() int {
 }
 
 func (c Context) emax() int {
-	if c.MaxScale != 0 {
+	if c.MaxScale != 0 || c.MaxScaleSet {
 		return c.MaxScale
 	}
 	return MaxScale
 }
 
 func (c Context) emin() int {
-	if c.MinScale != 0 {
+	if c.MinScale != 0 || c.MinScaleSet {
 		return c.MinScale
 	}
 	return MinScale

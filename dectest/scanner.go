@@ -16,9 +16,6 @@ type Scanner struct {
 	defaults Case
 	c        *Case
 	err      error
-
-	// A bound of zero is distinct from an omitted directive in decTest.
-	zeroMin, zeroMax bool
 }
 
 func NewScanner(r io.Reader) *Scanner {
@@ -158,10 +155,10 @@ func (s *Scanner) directive(key, value string) error {
 		s.defaults.Prec = n
 	case "maxexponent:":
 		s.defaults.MaxScale = n
-		s.zeroMax = n == 0
+		s.defaults.zeroMax = n == 0
 	case "minexponent:":
 		s.defaults.MinScale = n
-		s.zeroMin = n == 0
+		s.defaults.zeroMin = n == 0
 	case "clamp:":
 		if n != 0 && n != 1 {
 			return fmt.Errorf("invalid clamp %d", n)

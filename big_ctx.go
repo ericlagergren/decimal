@@ -1297,6 +1297,7 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 	// The caller applies the requested exponent limits in finish.
 	// The reduced logarithm and the base conversion can need a wider range.
 	c.MinScale, c.MaxScale = 0, 0
+	c.MinScaleSet, c.MaxScaleSet = false, false
 
 	// Argument reduction:
 	// Given
@@ -2164,6 +2165,7 @@ func (c Context) powDec(z, x, y *Big) *Big {
 	// final exponent range even when the power is close to one.
 	work := c
 	work.MinScale, work.MaxScale = 0, 0
+	work.MinScaleSet, work.MaxScaleSet = false, false
 	work.Precision = max(x.Precision(), c.precision()) + 4 + 19
 	work.Exp(z, work.Mul(z, y, work.Log(z, x)))
 	if neg && z.IsFinite() {
@@ -3003,6 +3005,7 @@ func (c Context) RoundToInt(z *Big) *Big {
 	// Integral rounding uses the rounding mode but ignores the context's
 	// precision and exponent bounds. A carry can add one integer digit.
 	c.MinScale, c.MaxScale = 0, 0
+	c.MinScaleSet, c.MaxScaleSet = false, false
 	c.Precision = z.Precision()
 	return c.Quantize(z, 0)
 }
