@@ -152,7 +152,7 @@ func (f *formatter) Write(p []byte) (n int, err error) {
 	return n, err
 }
 
-var sciE = [2]byte{GDA: 'E', Go: 'e'}
+var sciE = [...]byte{GDA: 'E', Go: 'e', GDAWithDiagnostics: 'E'}
 
 func (f *formatter) format(x *Big, format format, e byte) {
 	if x == nil {
@@ -163,7 +163,7 @@ func (f *formatter) format(x *Big, format format, e byte) {
 	o := x.Context.OperatingMode
 	if x.isSpecial() {
 		switch o {
-		case GDA:
+		case GDA, GDAWithDiagnostics:
 			f.WriteString(x.form.String())
 			if x.IsNaN(0) && x.compact != 0 {
 				f.WriteString(strconv.FormatUint(x.compact, 10))

@@ -229,16 +229,10 @@ func (m RoundingMode) needsInc(odd bool, r int, pos bool) bool {
 type OperatingMode uint8
 
 const (
-	// GDA strictly adheres to the General Decimal Arithmetic Specification
-	// Version 1.70. In particular:
-	//
-	//  - at does not panic
-	//  - all arithmetic operations will be rounded down to the proper precision
-	//    if necessary
-	//  - it utilizes traps to set both Context.Err and Context.Conditions
-	//  - its string forms of qNaN, sNaN, +Inf, and -Inf are "NaN", "sNaN",
-	//    "Infinity", and "-Infinity", respectively
-	//
+	// GDA follows General Decimal Arithmetic. It rounds results to the
+	// requested precision and records exceptional conditions. Invalid
+	// operations generate a quiet NaN without diagnostic digits. A NaN
+	// operand retains its sign and the payload digits that fit.
 	GDA OperatingMode = iota
 	// Go adheres to typical Go idioms. In particular:
 	//
@@ -250,6 +244,11 @@ const (
 	//     "+Inf", and "-Inf", respectively
 	//
 	Go
+	// GDAWithDiagnostics preserves the historical extension that
+	// encodes operation-specific reason codes in generated NaNs.
+	// For example, zero times infinity produces NaN20. Otherwise it
+	// follows GDA, including the propagation of operand payloads.
+	GDAWithDiagnostics
 )
 
 //go:generate stringer -type OperatingMode

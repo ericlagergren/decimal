@@ -232,12 +232,12 @@ func (c Context) checkNaNs(z, x, y *Big) bool {
 	// Keep the least significant diagnostic digits that fit. A
 	// precision of 20 or more accommodates every uint64 payload.
 	p := n.Payload()
-	if c.OperatingMode == GDA && p != 0 {
+	if c.OperatingMode != Go && p != 0 {
 		if limit, ok := arith.Pow10(uint64(c.precision())); ok {
 			p %= Payload(limit)
 		}
 	}
-	c.OperatingMode.setNaN(z, cond, qnan|n.form&signbit, p)
+	c.OperatingMode.setNaNValue(z, cond, qnan|n.form&signbit, p)
 	return true
 }
 
@@ -1617,7 +1617,17 @@ func (z *Big) setNaN(c Condition, f form, p Payload) *Big {
 	return z.Context.OperatingMode.setNaN(z, c, f, p)
 }
 
-func (mode OperatingMode) setNaN(z *Big, c Condition, f form, p Payload) *Big {
+func (mode OperatingMode) setNaN(z *Big, c Condition, f form, code Payload) *Big {
+	// Invalid operations generate a bare NaN in GDA mode. Never
+	// infer the origin of a payload from its digits: NaN20 is valid
+	// input even though 20 is also the code for zero times infinity.
+	if mode == GDA {
+		code = 0
+	}
+	return mode.setNaNValue(z, c, f, code)
+}
+
+func (mode OperatingMode) setNaNValue(z *Big, c Condition, f form, p Payload) *Big {
 	z.form = f
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
