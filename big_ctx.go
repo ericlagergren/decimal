@@ -2560,6 +2560,20 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 		return z0, z1
 	}
 
+	// If |x| < |y| and x already has the preferred remainder exponent,
+	// avoid expanding y by a potentially enormous power of ten.
+	if x.exp < y.exp && x.adjusted() < y.adjusted() {
+		sign := (x.form ^ y.form) & signbit
+		// Either output may alias either input. Copy x before zeroing z0.
+		if z1 != nil {
+			z1.Copy(x)
+		}
+		if z0 != nil {
+			z0.setZero(sign, 0)
+		}
+		return z0, z1
+	}
+
 	z := z0
 	if z == nil {
 		z = z1
