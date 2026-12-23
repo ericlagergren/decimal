@@ -501,10 +501,10 @@ func cmpabs(x, y *Big) int {
 //    -sNaN
 //    -Infinity
 //    -127
-//    -1.00
 //    -1
-//    -0.000
+//    -1.00
 //    -0
+//    -0.000
 //    +0
 //    +1.2300
 //    +1.23
@@ -514,22 +514,18 @@ func cmpabs(x, y *Big) int {
 //    +NaN
 //
 func (x *Big) CmpTotal(y *Big) int {
-	if debug {
-		x.validate()
-		y.validate()
-	}
-	xs := x.ordTotal(false)
-	ys := y.ordTotal(false)
-	if xs != ys {
-		if xs > ys {
-			return +1
+	// The sign distinguishes even signed zeros. For two negatives the
+	// entire order, including exponents and NaN payloads, is reversed.
+	if x.Signbit() {
+		if !y.Signbit() {
+			return -1
 		}
-		return -1
+		return -x.CmpTotalAbs(y)
 	}
-	if xs != 0 {
-		return 0
+	if y.Signbit() {
+		return +1
 	}
-	return x.Cmp(y)
+	return x.CmpTotalAbs(y)
 }
 
 // CmpTotalAbs is like CmpTotal but instead compares the absolute
@@ -539,37 +535,33 @@ func (x *Big) CmpTotalAbs(y *Big) int {
 		x.validate()
 		y.validate()
 	}
-	xs := x.ordTotal(true)
-	ys := y.ordTotal(true)
-	if xs != ys {
-		if xs > ys {
+	if x.IsNaN(0) {
+		if !y.IsNaN(0) {
 			return +1
 		}
+		if x.IsNaN(+1) != y.IsNaN(+1) {
+			if x.IsNaN(+1) {
+				return +1
+			}
+			return -1
+		}
+		return arith.Cmp(x.compact, y.compact)
+	}
+	if y.IsNaN(0) {
 		return -1
 	}
-	if xs != 0 {
-		return 0
+	if r := cmp(x, y, true); r != 0 || !x.IsFinite() {
+		return r
 	}
-	return x.CmpAbs(y)
-}
-
-func (x *Big) ordTotal(abs bool) (r int) {
-	// -2 == -qnan
-	// -1 == -snan
-	//  0 == not nan
-	// +1 == snan
-	// +2 == qnan
-	if x.IsNaN(0) {
-		if x.IsNaN(+1) { // qnan
-			r = +2
-		} else {
-			r = +1
-		}
-		if !abs && x.Signbit() {
-			r = -r
-		}
+	// Equal finite values with different exponents have distinct
+	// representations. Compare directly to avoid subtraction overflow.
+	if x.exp < y.exp {
+		return -1
 	}
-	return r
+	if x.exp > y.exp {
+		return +1
+	}
+	return 0
 }
 
 // Copy sets z to a copy of x and returns z.
@@ -1026,12 +1018,12 @@ func (x *Big) IsFinite() bool {
 
 // IsNormal reports whether x is normal.
 func (x *Big) IsNormal() bool {
-	return x.IsFinite() && x.adjusted() >= x.Context.emin()
+	return x.IsFinite() && !x.isZero() && x.adjusted() >= x.Context.emin()
 }
 
 // IsSubnormal reports whether x is subnormal.
 func (x *Big) IsSubnormal() bool {
-	return x.IsFinite() && x.adjusted() < x.Context.emin()
+	return x.IsFinite() && !x.isZero() && x.adjusted() < x.Context.emin()
 }
 
 // IsInf reports whether x is an infinity according to sign.
@@ -1126,55 +1118,63 @@ func (x *Big) MarshalText() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Max returns the greater of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Max returns the greater argument, breaking numeric ties with CmpTotal.
+// A quiet NaN is ignored when the other argument is numeric. The first
+// signaling NaN takes precedence. Arguments are never modified or rounded.
 func Max(a, b *Big) *Big {
-	v := a.Cmp(b)
-	if v >= 0 {
-		return a
-	}
-	return b
+	return extreme(a, b, false, +1)
 }
 
-// MaxAbs returns the greater of the absolute value of the provided values.
-//
-// The result is undefined if no values are provided.
+// MaxAbs returns the argument of greatest magnitude, breaking ties with
+// Max. The NaN rules are the same as for Max. At least one value is required.
 func MaxAbs(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.CmpAbs(m) > 0 {
-			m = v
-		}
+		m = extreme(m, v, true, +1)
 	}
 	return m
 }
 
-// Min returns the lesser of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Min returns the least argument, breaking numeric ties with CmpTotal.
+// The NaN rules are the same as for Max. At least one value is required.
 func Min(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.Cmp(m) < 0 {
-			m = v
-		}
+		m = extreme(m, v, false, -1)
 	}
 	return m
 }
 
-// MinAbs returns the lesser of the absolute value of the
-// provided values.
-//
-// The result is undefined if no values are provided.
+// MinAbs returns the argument of least magnitude, breaking ties with
+// Min. The NaN rules are the same as for Max. At least one value is required.
 func MinAbs(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.CmpAbs(m) < 0 {
-			m = v
-		}
+		m = extreme(m, v, true, -1)
 	}
 	return m
+}
+
+// extreme selects b if its comparison to a equals want. Keep the first
+// argument for identical representations or two NaNs of the same kind.
+func extreme(a, b *Big, abs bool, want int) *Big {
+	switch {
+	case a.IsNaN(-1), b.IsNaN(+1):
+		return a
+	case b.IsNaN(-1), a.IsNaN(+1):
+		return b
+	}
+	var r int
+	if abs {
+		r = b.CmpAbs(a)
+	}
+	if r == 0 {
+		r = b.CmpTotal(a)
+	}
+	if r == want {
+		return b
+	}
+	return a
 }
 
 // maxfor sets z to 999...n with the provided sign.
@@ -1358,9 +1358,12 @@ func (z *Big) RoundToInt() *Big {
 }
 
 // SameQuantum reports whether x and y have the same exponent
-// (scale).
+// (scale), are both infinities, or are both NaNs.
 func (x *Big) SameQuantum(y *Big) bool {
-	return x.Scale() == y.Scale()
+	if x.IsFinite() && y.IsFinite() {
+		return x.exp == y.exp
+	}
+	return x.IsInf(0) && y.IsInf(0) || x.IsNaN(0) && y.IsNaN(0)
 }
 
 // SetSignbit sets z to -z if sign is true, otherwise to +z.
