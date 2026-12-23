@@ -2198,6 +2198,7 @@ func (c Context) powDec(z, x, y *Big) *Big {
 	// final exponent range even when the power is close to one.
 	work := c
 	work.MinScale, work.MaxScale = 0, 0
+	work.MinScaleSet, work.MaxScaleSet = false, false
 	work.Precision = max(x.Precision(), c.precision()) + 4 + 19
 	work.Exp(z, work.Mul(z, y, work.Log(z, x)))
 	if neg && z.IsFinite() {
@@ -2659,6 +2660,9 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 // QuoRem sets z to the quotient x / y and r to the remainder x % y, such that
 // x = z * y + r, and returns the pair (z, r).
 func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
+	if x == nil || y == nil {
+		return c.invalidOperand(z), c.invalidOperand(r)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -2694,7 +2698,12 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
+	// Either input may alias z. Capture the signal before quieting it.
+	signaling := x.IsNaN(-1) || y.IsNaN(-1)
 	if c.checkNaNs(z, x, y) {
+		if signaling {
+			r.Context.Conditions |= InvalidOperation
+		}
 		return z, r.Copy(z)
 	}
 
@@ -2702,6 +2711,7 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
 			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
+			r.Context.Conditions |= InvalidOperation
 			return z, r.Copy(z)
 		}
 		// ±Inf / y
@@ -3214,6 +3224,9 @@ func (c Context) sqrt3(z *Big) *Big {
 //
 // The result might be rounded, even if z == x.
 func (c Context) Set(z, x *Big) *Big {
+	if x == nil {
+		return c.invalidOperand(z)
+	}
 	return c.finish(z.Copy(x))
 }
 
