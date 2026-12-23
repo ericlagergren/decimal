@@ -2911,92 +2911,99 @@ func (c Context) shiftr(z *Big, n uint64) bool {
 }
 
 // Sqrt sets z to the square root of x and returns z.
+// Square root always rounds to nearest, ties to even.
 func (c Context) Sqrt(z, x *Big) *Big {
-	if z.CheckNaNs(x, nil) {
+	if z.invalidContext(c) || z.checkNaNs(x, nil, 0) {
 		return z
 	}
-
-	ideal := -((-x.Scale() - (-x.Scale() & 1)) / 2)
-	if xs := x.Sign(); xs <= 0 {
-		if xs == 0 {
-			return z.SetMantScale(0, ideal).CopySign(z, x)
-		}
+	ideal := x.exp >> 1
+	if x.Sign() == 0 {
+		return c.fix(z.setZero(x.form, ideal))
+	}
+	if x.Signbit() {
 		z.Context.Conditions |= InvalidOperation
 		return z.SetNaN(false)
 	}
-
-	// Already checked for negative numbers.
 	if x.IsInf(+1) {
 		return z.SetInf(false)
 	}
 
-	var (
-		prec = c.precision()
-		ctx  = Context{Precision: prec}
-		rnd  = z.Context.Conditions&Rounded != 0
-		ixt  = z.Context.Conditions&Inexact != 0
-	)
+	// Round at the final exponent, including when the result is tiny.
+	adj := x.adjusted() >> 1
+	if adj > c.emax() {
+		z.Context.Conditions |= Overflow | Inexact | Rounded
+		return z.SetInf(false)
+	}
+	if adj < c.emin() {
+		z.Context.Conditions |= Subnormal
+		if adj < c.etiny()-1 {
+			z.Context.Conditions |= Underflow | Rounded | Inexact | Clamped
+			return z.setZero(0, c.etiny())
+		}
+	}
+	exp := max(adj-c.precision()+1, c.etiny())
 
-	// Source for the following algorithm:
-	//
-	//  T. E. Hull and A. Abrham. 1985. Properly rounded variable
-	//  precision square root. ACM Trans. Math. Softw. 11,
-	//  3 (September 1985), 229-237.
-	//  DOI: https://doi.org/10.1145/214408.214413
-
-	xprec := x.Precision()
-
-	// The algorithm requires a normalized "f in [0.1, 1)"
-	// Of the two ways to normalize f, adjusting its scale is
-	// the quickest. However, it then requires us to
-	// increment approx's scale by e/2 instead of simply
-	// setting it to e/2.
-	f := new(Big).Copy(x)
-	f.exp = -xprec
-	e := x.exp + xprec
-
-	var tmp Big // scratch space
-
-	if e&1 == 0 {
-		ctx.FMA(z, approx2.get(), f, approx1.get()) // approx := .259 + .819f
+	// Write x as n * 10^(2*ideal). Try the preferred exponent first
+	// so exact roots retain their trailing zeros.
+	var n, root, square big.Int
+	if x.isCompact() {
+		n.SetUint64(x.compact)
 	} else {
-		f.exp--                                     // f := f/10
-		e++                                         // e := e + 1
-		ctx.FMA(z, approx4.get(), f, approx3.get()) // approx := .0819 + 2.59f
+		n.Set(&x.unscaled)
+	}
+	if x.exp&1 != 0 {
+		n.Mul(&n, cst.TenInt)
+	}
+	root.Sqrt(&n)
+	exact := square.Mul(&root, &root).Cmp(&n) == 0
+	if exact && exp <= ideal {
+		return z.SetBigMantScale(&root, -ideal)
+	}
+	if c.precision() == UnlimitedPrecision {
+		return z.setNaN(InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 
-	maxp := prec + 5 // extra prec to skip weird +/- 0.5 adjustments
-	ctx.Precision = 3
-	pt5 := ptFive.get()
-	for {
-		// p := min(2*p - 2, maxp)
-		ctx.Precision = min(2*ctx.Precision-2, maxp)
-
-		// approx := .5*(approx + f/approx)
-		ctx.Mul(z, pt5, ctx.Add(&tmp, z, ctx.Quo(&tmp, f, z)))
-		if ctx.Precision == maxp {
-			break
+	z.Context.Conditions |= Rounded
+	var up bool
+	if exp > ideal {
+		// Discard whole digits. A half followed by any fractional
+		// part of the root is strictly above the midpoint.
+		var scale, rem big.Int
+		scale.Exp(cst.TenInt, big.NewInt(int64(exp-ideal)), nil)
+		root.QuoRem(&root, &scale, &rem)
+		cmp := rem.Lsh(&rem, 1).Cmp(&scale)
+		up = cmp > 0 || cmp == 0 && (!exact || root.Bit(0) != 0)
+		exact = exact && rem.Sign() == 0
+	} else {
+		if exp < ideal {
+			var scale big.Int
+			scale.Exp(cst.TenInt, big.NewInt(int64(2*(ideal-exp))), nil)
+			n.Mul(&n, &scale)
+			root.Sqrt(&n)
+			square.Mul(&root, &root)
+		}
+		// For integer n and q = floor(sqrt(n)), n > (q+1/2)^2
+		// iff n - q^2 > q. Equality at the midpoint is impossible.
+		up = n.Sub(&n, &square).Cmp(&root) > 0
+	}
+	if up {
+		root.Add(&root, cst.OneInt)
+		if arith.BigLength(&root) > c.precision() {
+			root.Quo(&root, cst.TenInt)
+			exp++
 		}
 	}
-
-	// The paper also specifies an additional code block for
-	// adjusting approx.  This code never went into the branches
-	// that modified approx, and rounding to half even does the
-	// same thing. The GDA spec requires us to use rounding mode
-	// half even (speleotrove.com/decimal/daops.html#refsqrt)
-	// anyway.
-
-	z.exp += e / 2
-	ctx.Reduce(z)
-	if z.Precision() <= prec {
-		if !rnd {
-			z.Context.Conditions &= ^Rounded
-		}
-		if !ixt {
-			z.Context.Conditions &= ^Inexact
+	if !exact {
+		z.Context.Conditions |= Inexact
+		if adj < c.emin() {
+			z.Context.Conditions |= Underflow
+			if root.Sign() == 0 {
+				z.Context.Conditions |= Clamped
+			}
 		}
 	}
-	return c.finish(z)
+	c.RoundingMode = ToNearestEven
+	return c.fix(z.SetBigMantScale(&root, -exp))
 }
 
 // sqrt3 sets z to sqrt(3) and returns z.
