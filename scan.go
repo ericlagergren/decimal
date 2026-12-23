@@ -9,6 +9,13 @@ import (
 	"github.com/ericlagergren/decimal/internal/c"
 )
 
+// Discard any partial coefficient or diagnostic accumulated before the
+// syntax error. Otherwise those digits become a spurious NaN payload.
+func (z *Big) conversionSyntax() {
+	z.SetNaN(false)
+	z.Context.Conditions |= ConversionSyntax
+}
+
 func (z *Big) scan(r io.ByteScanner) error {
 	if debug {
 		defer func() { z.validate() }()
@@ -44,8 +51,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 	if err != nil {
 		switch err {
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -66,8 +72,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 			z.form = qnan
 			return io.ErrUnexpectedEOF
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -82,8 +87,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 		case Overflow:
 			z.xflow(MinScale, true, neg)
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}

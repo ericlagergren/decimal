@@ -1698,7 +1698,13 @@ var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|(i
 // SetString will only return (nil, false) if a library error
 // occurs. In general, it safe to ignore the bool result.
 func (z *Big) SetString(s string) (*Big, bool) {
-	if err := z.scan(strings.NewReader(s)); err != nil {
+	switch z.scan(strings.NewReader(s)) {
+	case nil:
+	case io.EOF, io.ErrUnexpectedEOF:
+		// A string is a complete input. Empty and truncated literals
+		// are syntax errors, just like any other malformed literal.
+		z.conversionSyntax()
+	default:
 		return nil, false
 	}
 	return z, true
