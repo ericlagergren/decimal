@@ -2654,7 +2654,12 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	// NaN / NaN
 	// NaN / y
 	// x / NaN
+	// Either input may alias z. Capture the signal before quieting it.
+	signaling := x.IsNaN(-1) || y.IsNaN(-1)
 	if c.checkNaNs(z, x, y) {
+		if signaling {
+			r.Context.Conditions |= InvalidOperation
+		}
 		return z, r.Copy(z)
 	}
 
@@ -2662,6 +2667,7 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		if y.form&inf != 0 {
 			// ±Inf / ±Inf
 			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
+			r.Context.Conditions |= InvalidOperation
 			return z, r.Copy(z)
 		}
 		// ±Inf / y
