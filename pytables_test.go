@@ -4,343 +4,335 @@ import (
 	"bufio"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
-	"reflect"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
-
-	"github.com/ericlagergren/decimal/suite"
 )
 
+// This is the subset of the fptest format written by tables.py. The
+// deprecated suite parser does not support ties toward zero (=v).
+type pyTable struct {
+	name, op string
+	arity    int
+}
+
+var pyTables = []pyTable{
+	{"absolute-value", "A", 1},
+	{"addition", "+", 2},
+	{"class", "?", 1},
+	{"common-logarithm", "log10", 1},
+	{"comparison", "qC", 2},
+	{"convert-to-rat", "rat", 2},
+	{"convert-to-string", "cfd", 1},
+	{"division", "/", 2},
+	{"exponential-function", "exp", 1},
+	{"fused-multiply-add", "*-", 3},
+	{"integer-division", "//", 2},
+	{"multiplication", "*", 2},
+	{"natural-logarithm", "log", 1},
+	{"negation", "~", 1},
+	{"next-minus", "Nd", 1},
+	{"next-plus", "Nu", 1},
+	{"power", "pow", 2},
+	{"quantization", "quant", 2},
+	{"reduction", "norm", 1},
+	{"remainder", "%", 2},
+	{"round-to-integral-exact", "rtie", 1},
+	{"sign", "sign", 1},
+	{"signbit", "signbit", 1},
+	{"square-root", "V", 1},
+	{"subtraction", "-", 2},
+}
+
+var pyModes = map[string]RoundingMode{
+	"=0": ToNearestEven, "=^": ToNearestAway, "=v": ToNearestTowardZero,
+	"0": ToZero, "^": AwayFromZero, "<": ToNegativeInf, ">": ToPositiveInf,
+}
+
+var pyFlags = map[rune]Condition{
+	'c': Clamped, 'z': DivisionByZero, 'x': Inexact, 'i': InvalidOperation,
+	'o': Overflow, 'r': Rounded, 's': Subnormal, 'u': Underflow,
+}
+
 func TestPytables(t *testing.T) {
-	for _, s := range []string{
-		testAbs,
-		testAdd,
-		testCTR,
-		testCTS,
-		testCTS,
-		testClass,
-		testCmp,
-		testExp,
-		testFMA,
-		testLog,
-		testLog10,
-		testMul,
-		testNeg,
-		testNextMinus,
-		testNextPlus,
-		testPow,
-		testQuant,
-		testQuo,
-		testQuoInt,
-		testReduce,
-		testRem,
-		testRoundToInt,
-		testSign,
-		testSignbit,
-		testSqrt,
-		testSub,
-	} {
-		t.Run(s, func(t *testing.T) {
-			pytables(t, s)
+	for _, table := range pyTables {
+		t.Run(table.name, func(t *testing.T) {
+			path := filepath.Join("testdata", "pytables", table.name+"-tables.gz")
+			f, err := os.Open(path)
+			if os.IsNotExist(err) && os.Getenv("DECIMAL_REQUIRE_FIXTURES") != "1" {
+				t.Skipf("missing %s, run bash testdata/pytables/generate.bash", path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			stats, err := table.run(f)
+			t.Logf("checked=%d failed=%d within_one_ulp=%d skipped=%d", stats.checked, stats.failed, stats.tolerated, stats.skipped)
+			if stats.skipped != 0 {
+				t.Log("Cmp and Sign are undefined for NaN inputs")
+			}
+			for _, detail := range stats.details {
+				t.Log(detail)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.failed != 0 {
+				t.Errorf("%d Python reference mismatches by mode: %v", stats.failed, stats.failuresByMode)
+			}
 		})
 	}
 }
 
+type pyStats struct {
+	checked, failed, skipped, tolerated int
+	details                             []string
+	failuresByMode                      map[string]int
+}
+
+const pyDetailLimit = 5
+
+type pyOutcome int
+
 const (
-	testAbs        = "absolute-value"
-	testAdd        = "addition"
-	testClass      = "class"
-	testCmp        = "comparison"
-	testCTR        = "convert-to-rat"
-	testCFS        = "convert-from-string"
-	testCTS        = "convert-to-string"
-	testExp        = "exponential-function"
-	testFMA        = "fused-multiply-add"
-	testLog10      = "common-logarithm"
-	testLogb       = "base-b-logarithm"
-	testLog        = "natural-logarithm"
-	testMul        = "multiplication"
-	testNeg        = "negation"
-	testNextMinus  = "next-minus"
-	testNextPlus   = "next-plus"
-	testPow        = "power"
-	testQuant      = "quantization"
-	testQuo        = "division"
-	testQuoInt     = "integer-division"
-	testReduce     = "reduction"
-	testRem        = "remainder"
-	testRoundToInt = "round-to-integral-exact"
-	testShift      = "shift"
-	testSign       = "sign"
-	testSignbit    = "signbit"
-	testSub        = "subtraction"
-	testSqrt       = "square-root"
+	pyChecked pyOutcome = iota
+	pySkipped
+	pyTolerated
 )
 
-func pytables(t *testing.T, name string) {
-	s := open(t, name)
-	for s.Next() {
-		c := s.Case(t)
-		c.execute(name)
+func (table pyTable) run(r io.Reader) (stats pyStats, err error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return stats, err
 	}
-}
-
-var nilaryTests = map[string]func(z *Big) *Big{
-	testReduce:     (*Big).Reduce,
-	testRoundToInt: (*Big).RoundToInt,
-}
-
-var unaryTests = map[string]func(ctx Context, z, x *Big) *Big{
-	testAbs:       Context.Abs,
-	testNeg:       Context.Neg,
-	testExp:       Context.Exp,
-	testLog:       Context.Log,
-	testLog10:     Context.Log10,
-	testNextMinus: Context.NextMinus,
-	testNextPlus:  Context.NextPlus,
-	testSqrt:      Context.Sqrt,
-}
-
-var binaryTests = map[string]func(ctx Context, z, x, y *Big) *Big{
-	testAdd:    Context.Add,
-	testMul:    Context.Mul,
-	testQuo:    Context.Quo,
-	testQuoInt: Context.QuoInt,
-	testRem:    Context.Rem,
-	testSub:    Context.Sub,
-	// The Python version we test against has rounding errors of
-	// 1 ULP. So test to see if we're within 1 ULP.
-	// Pow:    math.Pow,
-}
-
-var ternaryTests = map[string]func(ctx Context, z, x, y, u *Big) *Big{
-	testFMA: Context.FMA,
-}
-
-func (c *scase) execute(name string) {
-	ctx := c.ctx
-
-	if nfn, ok := nilaryTests[name]; ok {
-		c.Check(nfn(c.x))
-	} else if ufn, ok := unaryTests[name]; ok {
-		c.Check(ufn(ctx, c.z, c.x))
-	} else if bfn, ok := binaryTests[name]; ok {
-		c.Check(bfn(ctx, c.z, c.x, c.y))
-	} else if tfn, ok := ternaryTests[name]; ok {
-		c.Check(tfn(ctx, c.z, c.x, c.y, c.u))
-	} else {
-		switch name {
-		case testClass:
-			c.Assert(c.x.Class(), c.r)
-		case testCmp:
-			rv := c.x.Cmp(c.y)
-			r, _, snan := c.Cmp()
-			c.Assert(rv, r)
-			c.Assert(snan, c.x.Context.Conditions&InvalidOperation != 0)
-		case testShift:
-			c.t.Skip("TODO")
-		case testQuant:
-			v, _ := c.y.Int64()
-			c.Check(c.x.Quantize(int(v)))
-		case testCTR:
-			r := new(big.Rat).SetFrac(c.x.Int(nil), c.y.Int(nil))
-			c.Check(ctx.SetRat(c.z, r))
-		case testSign:
-			c.Assert(c.x.Sign(), c.Sign())
-		case testCTS, testCFS:
-			xs := c.x.String()
-			if !Regexp.MatchString(xs) {
-				c.t.Fatalf("should match regexp: %q", xs)
+	defer gz.Close()
+	s := bufio.NewScanner(gz)
+	s.Buffer(nil, 1<<20)
+	for line := 1; s.Scan(); line++ {
+		row := s.Text()
+		result, err := table.check(row)
+		switch result {
+		case pyTolerated:
+			stats.tolerated++
+		case pySkipped:
+			stats.skipped++
+			continue
+		}
+		stats.checked++
+		if err != nil {
+			stats.failed++
+			if stats.failuresByMode == nil {
+				stats.failuresByMode = make(map[string]int)
 			}
-			c.Assert(xs, c.r)
-		case testPow:
-			ctx.Pow(c.z, c.x, c.y)
-			r := c.R()
-			if !pytablesEqual(c.z, r) {
-				diff := new(Big)
-				eps := New(1, c.c.Prec)
-				ctx := Context{Precision: -c.c.Prec}
-				if ctx.Sub(diff, r, c.z).CmpAbs(eps) > 0 {
-					c.t.Logf(`#%d: %s
-wanted: %q (%s:%d)
-got   : %q (%s:%d)
-`,
-						c.i, c.c.ShortString(22),
-						r, c.flags, -r.Scale(),
-						c.z, c.z.Context.Conditions, -c.z.Scale(),
-					)
+			mode := "invalid"
+			if f := strings.Fields(row); len(f) >= 2 {
+				if m, ok := pyModes[f[1]]; ok {
+					mode = m.String()
 				}
 			}
-		case testSignbit:
-			c.Assert(c.x.Signbit(), c.Signbit())
-		default:
-			panic("unknown test: " + name)
+			stats.failuresByMode[mode]++
+			if len(stats.details) < pyDetailLimit {
+				stats.details = append(stats.details, fmt.Sprintf("#%d %.150s: %.180s", line, row, err))
+			}
 		}
 	}
+	if err := s.Err(); err != nil {
+		return stats, fmt.Errorf("reading table after %d lines: %w", stats.checked+stats.skipped, err)
+	}
+	if stats.checked == 0 {
+		return stats, fmt.Errorf("table contains no executable cases")
+	}
+	return stats, nil
 }
 
-func open(t *testing.T, name string) (c *scanner) {
-	fpath := filepath.Join("testdata", "pytables",
-		fmt.Sprintf("%s-tables.gz", name))
-	f, err := os.Open(fpath)
+// Validate the complete fixture token independently of SetString's
+// acceptance of numeric prefixes and conversion-syntax conditions.
+var pyDecimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:[.][0-9]*)?(?:[Ee][+-]?[0-9]+)?|Inf(?:inity)?|s?NaN[0-9]*)$`)
+
+func pyNumber(s string) (*Big, error) {
+	if !pyDecimal.MatchString(s) {
+		return nil, fmt.Errorf("invalid decimal %.60q", s)
+	}
+	x, ok := new(Big).SetString(s)
+	if !ok || x.Context.Conditions != 0 {
+		return nil, fmt.Errorf("invalid decimal %.60q", s)
+	}
+	return x, nil
+}
+
+func (table pyTable) check(row string) (pyOutcome, error) {
+	f := strings.Fields(row)
+	n := table.arity + 4
+	if (len(f) != n && len(f) != n+1) || f[n-2] != "->" || !strings.HasPrefix(f[0], "d") || !strings.HasSuffix(f[0], table.op) {
+		return pyChecked, fmt.Errorf("malformed %s row", table.name)
+	}
+	prec, err := strconv.Atoi(strings.TrimSuffix(f[0][1:], table.op))
+	mode, ok := pyModes[f[1]]
+	if err != nil || prec < 1 || prec > MaxPrecision || !ok {
+		return pyChecked, fmt.Errorf("invalid precision or rounding mode")
+	}
+	ctx := Context{Precision: prec, RoundingMode: mode}
+	var flags Condition
+	if len(f) > n {
+		for _, r := range f[n] {
+			flag, ok := pyFlags[r]
+			if !ok || flags&flag != 0 {
+				return pyChecked, fmt.Errorf("invalid condition %q", r)
+			}
+			flags |= flag
+		}
+	}
+	var inputs [3]*Big
+	hasNaN := false
+	for i, s := range f[2 : n-2] {
+		x, err := pyNumber(s)
+		if err != nil {
+			return pyChecked, err
+		}
+		x.Context = ctx
+		hasNaN = hasNaN || x.IsNaN(0)
+		inputs[i] = x
+	}
+	x, y, u := inputs[0], inputs[1], inputs[2]
+	z := WithContext(ctx)
+	output := f[n-1]
+	var text string
+	switch table.op {
+	case "A":
+		ctx.Abs(z, x)
+	case "+":
+		ctx.Add(z, x, y)
+	case "?":
+		text = x.Class()
+	case "log10":
+		ctx.Log10(z, x)
+	case "qC":
+		if hasNaN {
+			return pySkipped, nil
+		}
+		text = strconv.Itoa(x.Cmp(y))
+	case "rat":
+		if !x.IsInt() || !y.IsInt() || y.Sign() == 0 {
+			return pyChecked, fmt.Errorf("invalid ratio")
+		}
+		ctx.SetRat(z, new(big.Rat).SetFrac(x.Int(nil), y.Int(nil)))
+	case "cfd":
+		text = x.String()
+	case "/":
+		ctx.Quo(z, x, y)
+	case "exp":
+		ctx.Exp(z, x)
+	case "*-":
+		ctx.FMA(z, x, y, u)
+	case "//":
+		ctx.QuoInt(z, x, y)
+	case "*":
+		ctx.Mul(z, x, y)
+	case "log":
+		ctx.Log(z, x)
+	case "~":
+		ctx.Neg(z, x)
+	case "Nd":
+		ctx.NextMinus(z, x)
+	case "Nu":
+		ctx.NextPlus(z, x)
+	case "pow":
+		ctx.Pow(z, x, y)
+	case "quant":
+		scale, ok := y.Int64()
+		if !ok || !y.IsInt() || int64(int(scale)) != scale {
+			return pyChecked, fmt.Errorf("invalid scale")
+		}
+		z = ctx.Quantize(x, int(scale))
+	case "norm":
+		z = ctx.Reduce(x)
+	case "%":
+		ctx.Rem(z, x, y)
+	case "rtie":
+		z = ctx.RoundToInt(x)
+	case "sign":
+		if hasNaN {
+			return pySkipped, nil
+		}
+		text = strconv.Itoa(x.Sign())
+	case "signbit":
+		text = "False"
+		if x.Signbit() {
+			text = "True"
+		}
+	case "V":
+		ctx.Sqrt(z, x)
+	case "-":
+		ctx.Sub(z, x, y)
+	default:
+		return pyChecked, fmt.Errorf("unsupported operation %q", table.op)
+	}
+	if text != "" {
+		if text != output || x.Context.Conditions != flags {
+			return pyChecked, fmt.Errorf("got %.60q (%s), want %.60q (%s)", text, x.Context.Conditions, output, flags)
+		}
+		return pyChecked, nil
+	}
+	want, err := pyNumber(output)
 	if err != nil {
-		t.Fatal(err)
+		return pyChecked, err
 	}
-	gzr, err := gzip.NewReader(f)
-	if err != nil {
-		panic(err)
+	// Python reports both division subconditions as InvalidOperation.
+	gotFlags := z.Context.Conditions
+	if gotFlags&(DivisionUndefined|DivisionImpossible) != 0 {
+		gotFlags = gotFlags&^(DivisionUndefined|DivisionImpossible) | InvalidOperation
 	}
-	return &scanner{
-		s: bufio.NewScanner(gzr),
-		close: func() {
-			gzr.Close()
-			f.Close()
-		},
+	if gotFlags == flags {
+		if pyValueEqual(z, want, hasNaN) {
+			return pyChecked, nil
+		}
+		// Only inexact power has a tolerance. All other comparisons
+		// measure agreement with Python, including Exp, Log and Log10.
+		if table.op == "pow" && flags&Inexact != 0 && pyPowerClose(z, want, ctx) {
+			return pyTolerated, nil
+		}
 	}
+	return pyChecked, fmt.Errorf("got %s (%s), want %s (%s)", pyShort(z.String()), z.Context.Conditions, pyShort(output), flags)
 }
 
-type scanner struct {
-	i     int
-	s     *bufio.Scanner
-	close func()
+func pyShort(s string) string {
+	if len(s) > 45 {
+		return s[:14] + "..." + s[len(s)-28:]
+	}
+	return s
 }
 
-func (c *scanner) Next() bool {
-	if !c.s.Scan() {
-		c.close()
+func pyValueEqual(got, want *Big, hasNaN bool) bool {
+	if got.Signbit() != want.Signbit() || got.IsFinite() != want.IsFinite() {
 		return false
 	}
-	c.i++
-	return true
-}
-
-func (c *scanner) Case(t *testing.T) *scase {
-	cs, err := suite.ParseCase(c.s.Bytes())
-	if err != nil {
-		panic(err)
+	if want.IsInf(0) {
+		return got.IsInf(0)
 	}
-	return parse(t, cs, c.i)
-}
-
-func ctx(c suite.Case) Context {
-	return Context{
-		Precision:     c.Prec,
-		OperatingMode: GDA,
-		RoundingMode:  RoundingMode(c.Mode),
-		Traps:         Condition(c.Trap),
+	if want.IsNaN(0) {
+		// Newly generated NaNs may carry Go diagnostic IDs. A supplied
+		// NaN payload, in contrast, must propagate unchanged.
+		return got.IsNaN(0) && got.IsNaN(-1) == want.IsNaN(-1) &&
+			(got.Payload() == want.Payload() || !hasNaN && want.Payload() == 0)
 	}
+	return got.Cmp(want) == 0 && got.Scale() == want.Scale() && got.Precision() == want.Precision()
 }
 
-func parse(t *testing.T, c suite.Case, i int) *scase {
-	ctx := ctx(c)
-	s := scase{
-		t:     t,
-		ctx:   ctx,
-		i:     i,
-		c:     c,
-		z:     new(Big),
-		r:     string(c.Output),
-		flags: Condition(c.Excep),
+func pyPowerClose(got, want *Big, ctx Context) bool {
+	if !got.IsFinite() || !want.IsFinite() || got.Signbit() != want.Signbit() ||
+		got.isZero() || want.isZero() || got.Precision() > ctx.Precision ||
+		want.Precision() > ctx.Precision || got.Cmp(want) == 0 {
+		return false
 	}
-	switch len(c.Inputs) {
-	case 3:
-		s.u, _ = WithContext(ctx).SetString(string(c.Inputs[2]))
-		fallthrough
-	case 2:
-		s.y, _ = WithContext(ctx).SetString(string(c.Inputs[1]))
-		fallthrough
-	case 1:
-		s.x, _ = WithContext(ctx).SetString(string(c.Inputs[0]))
-	default:
-		panic(fmt.Sprintf("%s\n%d inputs", s.c, len(c.Inputs)))
-	}
-	return &s
-}
-
-func (c *scase) Assert(got, want interface{}) {
-	c.t.Helper()
-
-	if !reflect.DeepEqual(got, want) {
-		c.t.Errorf(`#%d: %s
-wanted: %v
-got   : %v
-`, c.i, c.c.ShortString(22), want, got)
-	}
-}
-
-func (c *scase) Check(z *Big) {
-	c.t.Helper()
-
-	r := c.R()
-	if !pytablesEqual(z, r) {
-		c.t.Errorf(`#%d: %s
-wanted: %q (%s:%d)
-got   : %q (%s:%d)
-`,
-			c.i, c.c.ShortString(10000),
-			r, c.flags, -r.Scale(),
-			z, z.Context.Conditions, -z.Scale(),
-		)
-	}
-}
-
-type scase struct {
-	z, x, y, u *Big
-	c          suite.Case
-	i          int
-	r          string
-	t          *testing.T
-	flags      Condition
-	ctx        Context
-}
-
-func (s *scase) R() *Big {
-	r, _ := WithContext(s.ctx).SetString(s.r)
-	r.Context.Conditions = s.flags
-	return r
-}
-
-func (s *scase) Str() string { return s.r }
-
-func (s *scase) Sign() int {
-	s.t.Helper()
-
-	r, err := strconv.Atoi(s.r)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return r
-}
-
-func (s *scase) Cmp() (int, bool, bool) {
-	s.t.Helper()
-
-	qnan, snan := suite.Data(s.r).IsNaN()
-	if qnan || snan {
-		return 0, qnan, snan
-	}
-	r, err := strconv.Atoi(s.r)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return r, false, false
-}
-
-func (s *scase) Signbit() bool {
-	s.t.Helper()
-
-	r, err := strconv.ParseBool(s.r)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	return r
-}
-
-func pytablesEqual(x, y *Big) bool {
-	// Python doesn't have DivisionUndefined.
-	x.Context.Conditions &^= DivisionUndefined
-	return equal(x, y)
+	// Decimal.power can differ by one unit in the last place. Use
+	// the reference magnitude and extra precision for the subtraction.
+	ulp := New(1, -max(want.adjusted()-ctx.Precision+1, ctx.etiny()))
+	work := Context{Precision: max(got.Precision(), want.Precision()) + 2}
+	diff := work.Sub(new(Big), got, want)
+	return diff.IsFinite() && diff.CmpAbs(ulp) <= 0
 }
