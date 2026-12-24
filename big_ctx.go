@@ -462,24 +462,56 @@ func (c Context) Atan(z, x *Big) *Big {
 		return z.setZero(x.form&signbit, 0)
 	}
 
-	// Reduce negative arguments by symmetry before choosing a segment.
-	if x.Sign() < 0 {
-		z.CopyNeg(x)       //       -x
-		ctx.Atan(z, z)     //  atan(-x)
-		return c.Neg(z, z) // -atan(-x)
+	// Apply exponent limits only to the final angle.
+	ctx.MinScale, ctx.MaxScale = 0, 0
+
+	// Restore the sign before the single final rounding. Recursing
+	// through a rounded positive atan can create a false midpoint.
+	neg := x.Signbit()
+	if neg {
+		x = z.CopyNeg(x)
 	}
 
 	y, ySq, ySqPlus1, segment, halved := ctx.prepAtan(z, x) // z == y, maybe.
-	result := BinarySplitDynamic(ctx,
-		func(_ uint64) *Big { return y },
-		ctx.getAtanP(ySq),
-		func(_ uint64) *Big { return one.get() },
-		ctx.getAtanQ(ySqPlus1),
-	)
+	// Match the precision used by prepAtan.
+	ctx.Precision += defaultExtraPrecision
+	var result Big
+	if ctx.Precision <= 64 {
+		// For short sums, use the alternating Taylor series. The first
+		// omitted term bounds the truncation error. At this precision
+		// prepAtan halves down to |y| <= 1/4, so each extra factor
+		// of y² gains at least one decimal digit.
+		var power, term, den Big
+		power.Copy(y)
+		result.Copy(y)
+		for k := int64(3); k <= 2*int64(ctx.Precision)+1; k += 2 {
+			ctx.Mul(&power, &power, ySq)
+			power.CopyNeg(&power)
+			if !power.IsFinite() || power.isZero() || power.adjusted() < y.adjusted()-ctx.Precision {
+				break
+			}
+			ctx.Quo(&term, &power, den.SetMantScale(k, 0))
+			ctx.Add(&result, &result, &term)
+		}
+	} else {
+		// The ratio of successive terms is at most q = y²/(1+y²).
+		// Since |y| <= 1, q <= 1/2 and the relative tail is bounded
+		// by q^n/(1-q). A small y² gives a tighter bound.
+		n := 4 * uint64(ctx.Precision+1) // (1/2)^4 < 1/10.
+		if digits := -ySq.adjusted() - 1; digits > 0 {
+			n = uint64(ctx.Precision/digits + 1)
+		}
+		BinarySplit(&result, ctx, 0, n,
+			func(_ uint64) *Big { return y },
+			ctx.getAtanP(ySq),
+			func(_ uint64) *Big { return one.get() },
+			ctx.getAtanQ(ySqPlus1),
+		)
+	}
 
 	// undo the double angle part
 	tmp := ctx.Pow(ySq, two.get(), z.SetMantScale(int64(halved), 0)) // clobber ySq
-	ctx.Mul(z, result, tmp)
+	ctx.Mul(z, &result, tmp)
 
 	// to handle the argument reduction step
 	// check which segment the value was from
@@ -494,7 +526,7 @@ func (c Context) Atan(z, x *Big) *Big {
 	case 2:
 		ctx.Sub(z, ctx.pi2(tmp), z) // clobber _2p
 	}
-	return c.finish(z)
+	return c.finish(z.SetSignbit(neg))
 }
 
 var sqrt3_3 = New(577350, 6) // sqrt(3) / 3
