@@ -117,7 +117,9 @@ func (ctx Context) BinarySplitDynamic(z *Big, A, P, B, Q SplitFunc) *Big {
 	}
 	// Keep z available to the callbacks until the computation is complete.
 	// The final convergent owns its coefficient, so z can take it directly.
-	v := ctx.dup().binarySplitDynamic(A, P, B, Q)
+	v := ctx.binarySplitDynamic(A, P, B, Q)
+	// Round once, also in Go mode.
+	ctx.round(ctx.fix(v))
 	z.Context.Conditions |= v.Context.Conditions
 	return z.setShared(v)
 }
@@ -135,7 +137,27 @@ func (ctx Context) binarySplitDynamic(A, P, B, Q SplitFunc) *Big {
 	//     Q = Q_l*Q_r
 	//     T = B_l*P_l*T_r + B_r*Q_r*T_l
 
-	ctx = ctx.dup()
+	// Partial sums need not settle to the last digit, and with directed
+	// rounding a vanishing term can still change them. Sum with guard digits,
+	// rounded to nearest, and accept a difference that is well below the
+	// precision of the result.
+	const guard, agree = 6, 3
+	digits := ctx.precision()
+	ctx = Context{Precision: UnlimitedPrecision}
+	if digits != UnlimitedPrecision {
+		ctx.Precision = min(digits+guard, MaxPrecision)
+	}
+	converged := func(x, y, diff *Big) bool {
+		if x.Cmp(y) == 0 {
+			return true
+		}
+		if digits == UnlimitedPrecision || y.isZero() {
+			return false
+		}
+		ctx.Sub(diff, x, y)
+		return diff.adjusted() < y.adjusted()-digits-agree
+	}
+
 	currentLastTerm := uint64(16)
 	current := newState()
 	current.calculate(ctx, 0, currentLastTerm, A, P, B, Q)
@@ -169,9 +191,9 @@ func (ctx Context) binarySplitDynamic(A, P, B, Q SplitFunc) *Big {
 			// markValue2 = T / (B * Q)
 			next.term(markValue2, ctx)
 
-			// Compare the partial sums at working precision. An absolute
+			// Compare the partial sums relative to their size. An absolute
 			// threshold can accept a large relative error for small sums.
-			if !markValue2.IsFinite() || markValue1.Cmp(markValue2) == 0 {
+			if !markValue2.IsFinite() || markValue1.IsFinite() && converged(markValue1, markValue2, diff) {
 				return markValue2
 			}
 
