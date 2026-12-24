@@ -1,4 +1,4 @@
-# decimal [![Build Status](https://travis-ci.org/ericlagergren/decimal.png?branch=master)](https://travis-ci.org/ericlagergren/decimal) [![GoDoc](https://godoc.org/github.com/ericlagergren/decimal?status.svg)](https://godoc.org/github.com/ericlagergren/decimal)
+# decimal [![Test](https://github.com/ericlagergren/decimal/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ericlagergren/decimal/actions/workflows/test.yml) [![GoDoc](https://godoc.org/github.com/ericlagergren/decimal?status.svg)](https://godoc.org/github.com/ericlagergren/decimal)
 
 `decimal` implements arbitrary precision, decimal floating-point numbers, per 
 the [General Decimal Arithmetic](http://speleotrove.com/decimal/) specification.
@@ -9,9 +9,12 @@ the [General Decimal Arithmetic](http://speleotrove.com/decimal/) specification.
    The zero value of a `decimal.Big` is 0, just like `math/big`.
 
  * Multiple operating modes.
-   Different operating modes allow you to tailor the package's behavior to your
-   needs. The GDA mode strictly implements the GDA specification, while the Go
-   mode implements familiar Go idioms.
+   The default `GDA` mode generates a bare `NaN` for invalid operations.
+   For example, zero times infinity returns `NaN` with `InvalidOperation`.
+   If your code relies on the previous `NaN20` result, set
+   `ctx.OperatingMode = decimal.GDAWithDiagnostics`. Both modes preserve
+   payloads from NaN operands up to the working precision. The `Go`
+   mode panics on NaNs.
 
  * High performance.
    `decimal` is consistently one of the fastest arbitrary-precision decimal 

@@ -59,13 +59,21 @@ func TestQuoIntOverflow(t *testing.T) {
 func TestQuoUnlimitedTiny(t *testing.T) {
 	c := Context{Precision: UnlimitedPrecision, MinScale: -2}
 	const flags = InvalidOperation | InvalidContext | InsufficientStorage | Inexact | Rounded
-	for _, scale := range []int{-2, -3, -MaxScale} {
-		for i := 0; i < 3; i++ {
-			x, y := New(1, MaxScale), New(3, scale)
-			z := []*Big{new(Big), x, y}[i]
-			c.Quo(z, x, y)
-			if !z.IsNaN(+1) || z.Payload() != quotermexp || z.Context.Conditions != flags {
-				t.Errorf("scale %d, dest %d: got %s (%s), want NaN (%s)", scale, i, z, z.Context.Conditions, flags)
+	for _, mode := range []OperatingMode{GDA, GDAWithDiagnostics} {
+		ctx := c
+		ctx.OperatingMode = mode
+		var want Payload
+		if mode == GDAWithDiagnostics {
+			want = quotermexp
+		}
+		for _, scale := range []int{-2, -3, -MaxScale} {
+			for i := 0; i < 3; i++ {
+				x, y := New(1, MaxScale), New(3, scale)
+				z := []*Big{new(Big), x, y}[i]
+				ctx.Quo(z, x, y)
+				if !z.IsNaN(+1) || z.Signbit() || z.Payload() != want || z.Context.Conditions != flags {
+					t.Errorf("scale %d, dest %d: got %s (%s), want NaN (%s)", scale, i, z, z.Context.Conditions, flags)
+				}
 			}
 		}
 	}

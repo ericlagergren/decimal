@@ -8,16 +8,17 @@ import (
 )
 
 type Case struct {
-	ID         string
-	Prec       int
-	Clamp      bool
-	Mode       RoundingMode
-	MaxScale   int
-	MinScale   int
-	Op         Op
-	Inputs     []Data
-	Output     Data
-	Conditions Condition
+	ID               string
+	Prec             int
+	Clamp            bool
+	zeroMin, zeroMax bool
+	Mode             RoundingMode
+	MaxScale         int
+	MinScale         int
+	Op               Op
+	Inputs           []Data
+	Output           Data
+	Conditions       Condition
 }
 
 func (c Case) String() string {
@@ -92,10 +93,13 @@ func (i Data) TrimQuotes() Data {
 // whether it's signaling or not.
 func (i Data) IsNaN() (nan, signal bool) {
 	i = i.TrimQuotes()
+	if len(i) == 0 {
+		return false, false
+	}
 	if len(i) == 1 {
 		return (i == "S" || i == "Q"), i == "S"
 	}
-	if i[0] == '-' {
+	if i[0] == '-' || i[0] == '+' {
 		i = i[1:]
 	}
 	// trim instance number e.g. NaN1
@@ -109,17 +113,18 @@ func (i Data) IsNaN() (nan, signal bool) {
 // int indicating the signedness of the Infinity.
 func (i Data) IsInf() (int, bool) {
 	i = i.TrimQuotes()
-	if len(i) != 4 {
-		return 0, false
-	}
-	if strings.EqualFold(string(i), "-Inf") {
+	switch strings.ToLower(string(i)) {
+	case "-inf", "-infinity":
 		return -1, true
-	}
-	if strings.EqualFold(string(i), "+Inf") {
-		return +1, true
+	case "+inf", "inf", "+infinity", "infinity":
+		return 1, true
 	}
 	return 0, false
 }
+
+// The decimal package has no Lost_digits flag. Keep it visible so the
+// runner can account for unsupported conditions.
+const lostDigits Condition = 1 << 31
 
 var conditions = map[string]Condition{
 	"clamped":              Clamped,
@@ -131,7 +136,7 @@ var conditions = map[string]Condition{
 	"insufficient_storage": InsufficientStorage,
 	"invalid_context":      InvalidContext,
 	"invalid_operation":    InvalidOperation,
-	"lost_digits":          0, // TODO
+	"lost_digits":          lostDigits,
 	"overflow":             Overflow,
 	"rounded":              Rounded,
 	"subnormal":            Subnormal,
@@ -250,9 +255,6 @@ var operations = map[string]Op{
 	"xor":           OpXor,
 }
 
-// Keep unsupported 05up distinct from the zero-valued ToNearestEven.
-const round05up RoundingMode = 0xff
-
 var roundingModes = map[string]RoundingMode{
 	"ceiling":   ToPositiveInf,
 	"down":      ToZero,
@@ -261,7 +263,7 @@ var roundingModes = map[string]RoundingMode{
 	"half_even": ToNearestEven,
 	"half_up":   ToNearestAway,
 	"up":        AwayFromZero,
-	"05up":      round05up,
+	"05up":      Round05Up,
 }
 
 //go:generate stringer -type=Op

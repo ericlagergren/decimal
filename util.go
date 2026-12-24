@@ -33,7 +33,7 @@ func (c Context) fix(z *Big) *Big {
 
 	if adj > c.emax() {
 		if z.isZero() {
-			z.exp = c.emax()
+			z.exp = c.maxExponent()
 			z.Context.Conditions |= Clamped
 			return z
 		}
@@ -41,14 +41,21 @@ func (c Context) fix(z *Big) *Big {
 		z.Context.Conditions |= Overflow | Inexact | Rounded
 		neg := z.Signbit()
 		m := c.RoundingMode
-		if c.precision() != UnlimitedPrecision && (m == ToZero ||
-			(m == ToPositiveInf && neg) || (m == ToNegativeInf && !neg)) {
+		if c.precision() != UnlimitedPrecision && !m.overflowToInf(!neg) {
 			// Round toward a finite value with the original sign.
 			maxfor(&z.unscaled, c.precision(), +1)
 			z.exp = c.etop()
 			return z.norm()
 		}
 		return z.SetInf(neg)
+	}
+
+	// The adjusted exponent fits, so appending these zeros cannot
+	// exceed the context precision. Zero needs no coefficient shift.
+	if c.Clamp && z.exp > c.maxExponent() {
+		c.shiftl(z, uint64(z.exp-c.maxExponent()))
+		z.exp = c.maxExponent()
+		z.Context.Conditions |= Clamped
 	}
 
 	if adj < c.emin() {
@@ -104,21 +111,47 @@ func alias(z, x *big.Int) *big.Int {
 func (z *Big) invalidContext(c Context) bool {
 	switch {
 	case c.Precision < 0:
-		z.setNaN(InvalidContext, qnan, invctxpltz)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpltz)
 	case c.Precision > UnlimitedPrecision:
-		z.setNaN(InvalidContext, qnan, invctxpgtu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxpgtu)
 	case c.RoundingMode >= unnecessary:
-		z.setNaN(InvalidContext, qnan, invctxrmode)
-	case c.OperatingMode > Go:
-		z.setNaN(InvalidContext, qnan, invctxomode)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxrmode)
+	case c.OperatingMode > GDAWithDiagnostics:
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxomode)
 	case c.MaxScale > MaxScale:
-		z.setNaN(InvalidContext, qnan, invctxsgtu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsgtu)
 	case c.MinScale < MinScale:
-		z.setNaN(InvalidContext, qnan, invctxsltu)
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsltu)
 	default:
 		return false
 	}
 	return true
+}
+
+// addExp returns x + y. A sum that does not fit in an int saturates to a
+// value beyond every permitted exponent, so that later range checks see
+// an overflow or underflow instead of a wrapped exponent.
+func addExp(x, y int) int {
+	z := x + y
+	if x > 0 && y > 0 && z <= 0 {
+		return cst.MaxScaleInf
+	}
+	if x < 0 && y < 0 && z >= 0 {
+		return -cst.MaxScaleInf
+	}
+	return z
+}
+
+// subExp is like addExp but returns x - y.
+func subExp(x, y int) int {
+	z := x - y
+	if x >= 0 && y < 0 && z < 0 {
+		return cst.MaxScaleInf
+	}
+	if x < 0 && y > 0 && z >= 0 {
+		return -cst.MaxScaleInf
+	}
+	return z
 }
 
 // copybits can be useful when we want to allocate a big.Int without calling
@@ -249,4 +282,14 @@ func getDec(ctx Context) *Big {
 
 func putDec(x *Big) {
 	decPool.Put(x)
+}
+
+// invalidOperand handles a missing required operand before any
+// arithmetic or validation can dereference it. For in-place operations
+// such as Reduce the missing operand is also the destination.
+func (c Context) invalidOperand(z *Big) *Big {
+	if z == nil {
+		z = WithContext(c)
+	}
+	return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 from decimal import *
+import os
 import gzip
 import random
 import sys
@@ -133,6 +134,110 @@ def shrinkctx():
     getcontext().prec = random.randint(1, 500)
 
 
+def directed_reference(method):
+    """Round exp, ln or log10 to the active mode using an enclosure."""
+    target = getcontext()
+    # Python always uses half-even for these methods. Exact and special
+    # results need no adjustment, and their native flags must be preserved.
+    with localcontext() as work:
+        work.clear_flags()
+        work.prec += 16
+        for _ in range(8):
+            value = method()
+            if not work.flags[Inexact]:
+                break
+            # Only exp can overflow or round to zero here. A positive
+            # result beyond the wider range is also outside the target
+            # range. Trigger the corresponding directed rounding below.
+            if work.flags[Overflow] or value.is_zero():
+                break
+            # A correctly rounded result is bracketed by its two neighbors.
+            # Accept only if rounding both endpoints agrees, including flags.
+            lo, hi = value.next_minus(), value.next_plus()
+            left, right = target.copy(), target.copy()
+            left.clear_flags()
+            right.clear_flags()
+            a, b = left.plus(lo), right.plus(hi)
+            if a.as_tuple() == b.as_tuple() and left.flags == right.flags:
+                for flag, raised in left.flags.items():
+                    if raised:
+                        target.flags[flag] = True
+                return a
+            work.prec *= 2
+            work.clear_flags()
+        else:
+            raise ArithmeticError("could not resolve rounding at target precision")
+
+    if not work.flags[Inexact]:
+        return method()
+    if work.flags[Overflow]:
+        return target.multiply(Decimal((0, (1,), target.Emax)), Decimal(10))
+    return target.divide(Decimal((0, (1,), target.Etiny())), Decimal(10))
+
+
+def transcendental(method):
+    if os.environ.get("DECIMAL_DIRECTED_REFERENCE") == "1" and getcontext().rounding in (
+            ROUND_DOWN, ROUND_UP, ROUND_CEILING, ROUND_FLOOR):
+        return directed_reference(method)
+    return method()
+
+
+def positive_integer_power(x, n, native):
+    """Check an inexact normal power using monotone multiplication."""
+    endpoints = []
+    for mode in (ROUND_FLOOR, ROUND_CEILING):
+        with localcontext() as work:
+            work.prec += len(str(n)) + 16
+            work.rounding = mode
+            work.clear_flags()
+            acc, base, k = Decimal(1), x, n
+            while k:
+                if k & 1:
+                    acc *= base
+                k >>= 1
+                if k:
+                    base *= base
+            if work.flags[Overflow] or work.flags[Underflow]:
+                return native
+        # Round both bounds in the target mode without setting its flags.
+        endpoints.append(getcontext().copy().plus(acc))
+    lo, hi = endpoints
+    if lo.is_normal() and lo.as_tuple() == hi.as_tuple():
+        return lo
+    return native
+
+
+def power_reference(x, y):
+    target = getcontext()
+    if os.environ.get("DECIMAL_DIRECTED_REFERENCE") != "1" or target.rounding not in (
+            ROUND_UP, ROUND_CEILING, ROUND_FLOOR, ROUND_DOWN):
+        return target.power(x, y)
+
+    # Some decimal implementations return a clamped zero for extreme
+    # powers even when rounding away from zero. A finite nonzero base
+    # raised to a finite exponent cannot have an exact zero result.
+    with localcontext() as work:
+        work.clear_flags()
+        value = work.power(x, y)
+    if (value.is_zero() and work.flags[Underflow] and x.is_finite()
+            and not x.is_zero() and y.is_finite()):
+        # Recreate the directed endpoint and flags in the target context.
+        # Dividing a signed minimum subnormal by ten also handles the
+        # direction toward zero, which must keep Clamped.
+        tiny = Decimal((int(value.is_signed()), (1,), target.Etiny()))
+        return target.divide(tiny, Decimal(10))
+    # Avoid converting a huge exponent to an integer just to check a
+    # reference value. A bounded exponent takes at most 64 squarings.
+    if (work.flags[Inexact] and not work.flags[Overflow] and value.is_normal()
+            and x.is_finite() and x > 0 and y.is_finite()
+            and 0 < y < 2**64 and y == y.to_integral_value()):
+        value = positive_integer_power(x, int(y), value)
+    for flag, raised in work.flags.items():
+        if raised:
+            target.flags[flag] = True
+    return value
+
+
 def perform_op(op):
     r = None
     x = None
@@ -179,7 +284,7 @@ def perform_op(op):
         shrinkctx()
         x = rand_dec(nbits=64)
         y = rand_dec(nbits=64)
-        r = getcontext().power(x, y)
+        r = power_reference(x, y)
     elif op == "shift":
         x = rand_dec()
         y = Decimal(random.randint(-getcontext().prec, getcontext().prec))
@@ -223,11 +328,11 @@ def perform_op(op):
     elif op == "exp":
         shrinkctx()
         x = rand_dec(nbits=100)
-        r = x.exp()
+        r = transcendental(x.exp)
     elif op == "log":
         shrinkctx()
         x = maybe_strip_sign(rand_dec(nbits=128))
-        r = x.ln()
+        r = transcendental(x.ln)
     elif op == "L":
         shrinkctx()
         x = maybe_strip_sign(rand_dec(nbits=128))
@@ -235,7 +340,7 @@ def perform_op(op):
     elif op == "log10":
         shrinkctx()
         x = maybe_strip_sign(rand_dec(nbits=128))
-        r = x.log10()
+        r = transcendental(x.log10)
     elif op == "?":
         x = rand_dec()
         r = x.number_class()

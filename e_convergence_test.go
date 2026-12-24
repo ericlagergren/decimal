@@ -17,7 +17,10 @@ func TestESeriesRounding(t *testing.T) {
 		t.Run(mode.String(), func(t *testing.T) {
 			ctx := Context{Precision: 301, RoundingMode: mode}
 			want := ctx.Set(new(Big), ref)
-			for _, z := range []*Big{ctx.E(new(Big)), ctx.Exp(new(Big), New(1, 0))} {
+			// Exp follows the rounding mode only in Go mode.
+			goCtx := ctx
+			goCtx.OperatingMode = Go
+			for _, z := range []*Big{ctx.E(new(Big)), goCtx.Exp(new(Big), New(1, 0))} {
 				if z.Cmp(want) != 0 || z.Precision() != ctx.Precision || z.Context.Conditions != Inexact|Rounded {
 					t.Errorf("got %s (%s), want %s (inexact, rounded)", z, z.Context.Conditions, want)
 				}
