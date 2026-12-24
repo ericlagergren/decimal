@@ -38,7 +38,8 @@ the [General Decimal Arithmetic](http://speleotrove.com/decimal/) specification.
 
 ## Versioning
 
-`decimal` uses Semantic Versioning. The current version is 3.3.1.
+`decimal` uses Semantic Versioning. See the
+[tags](https://github.com/ericlagergren/decimal/tags) for released versions.
 
 `decimal` only explicitly supports the two most recent major Go 1.X versions.
 

@@ -45,6 +45,10 @@ const (
 //
 // Additionally, each Big value has a contextual object which
 // governs arithmetic operations.
+//
+// Do not copy a Big by assignment if either copy may be modified later. Like
+// the types in math/big, the two can share the memory that holds a long
+// coefficient, so changing one can corrupt the other. Use Copy instead.
 type Big struct {
 	// Context is the decimal's unique contextual object.
 	Context Context
@@ -1027,7 +1031,8 @@ func (x *Big) Int64() (int64, bool) {
 	return 0, false
 }
 
-// Uint64 returns x as a uint64, truncating towards zero.
+// Uint64 returns x as a uint64, truncating towards zero. Any x between
+// -1 and 1, including negative zero, converts to 0.
 //
 // The bool result indicates whether the conversion to a uint64
 // was successful.
@@ -1036,7 +1041,7 @@ func (x *Big) Uint64() (uint64, bool) {
 		x.validate()
 	}
 
-	if !x.IsFinite() || x.Signbit() {
+	if !x.IsFinite() {
 		return 0, false
 	}
 
@@ -1045,7 +1050,7 @@ func (x *Big) Uint64() (uint64, bool) {
 	if x.isZero() || x.exp <= -x.Precision() {
 		return 0, true
 	}
-	if x.exp > 20-x.Precision() {
+	if x.Signbit() || x.exp > 20-x.Precision() {
 		return 0, false
 	}
 
@@ -1533,7 +1538,7 @@ func (z *Big) SetBigMantScale(value *big.Int, scale int) *Big {
 		}
 	}
 
-	z.exp = -scale
+	z.exp = -limitScale(scale)
 	return z
 }
 
@@ -1686,7 +1691,7 @@ func (z *Big) SetInf(signbit bool) *Big {
 // SetMantScale sets z to the given value and scale.
 func (z *Big) SetMantScale(value int64, scale int) *Big {
 	z.SetUint64(arith.Abs(value))
-	z.exp = -scale
+	z.exp = -limitScale(scale)
 	if value < 0 {
 		z.form |= signbit
 	}
@@ -1714,7 +1719,12 @@ func (mode OperatingMode) setNaNValue(z *Big, c Condition, f form, p Payload) *B
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
 	if mode == Go {
-		panic(ErrNaN{Msg: z.Context.Conditions.String()})
+		msg := z.Context.Conditions.String()
+		if msg == "" {
+			// A quiet NaN raises no conditions.
+			msg = "NaN operand"
+		}
+		panic(ErrNaN{Msg: msg})
 	}
 	return z
 }
@@ -1741,7 +1751,7 @@ func (z *Big) SetRat(x *big.Rat) *Big {
 
 // SetScale sets z's scale to scale and returns z.
 func (z *Big) SetScale(scale int) *Big {
-	z.exp = -scale
+	z.exp = -limitScale(scale)
 	return z
 }
 

@@ -783,6 +783,9 @@ func TestBig_Uint64(t *testing.T) {
 		case x == 0:
 			iv = "0"
 		}
+		if iv == "-0" {
+			iv = "0" // ParseUint does not accept a sign
+		}
 		n, ok := a.Uint64()
 		if _, err := strconv.ParseUint(iv, 10, 64); (err == nil) != ok {
 			t.Fatalf("#%d: wanted %t, got %t", i, err == nil, ok)
