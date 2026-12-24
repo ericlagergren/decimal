@@ -3,6 +3,8 @@ package dectest
 import (
 	"strings"
 	"testing"
+
+	"github.com/ericlagergren/decimal"
 )
 
 func TestLargeExponentCoverage(t *testing.T) {
@@ -22,7 +24,12 @@ powx4100 power 0.7 3.3 -> 0.3081936 Inexact Rounded
 	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) {
 		t.Errorf("%s: %v", c.ID, err)
 	})
-	if err != nil || totals.checked != 4 || totals.failed != 0 || totals.skipped != 0 {
+	checked, skipped := 4, 0
+	if decimal.MaxScale < 999999999 {
+		// 32-bit builds run only the record with small limits.
+		checked, skipped = 1, 3
+	}
+	if err != nil || totals.checked != checked || totals.failed != 0 || totals.skipped != skipped {
 		t.Fatalf("counts=%+v err=%v", totals, err)
 	}
 }

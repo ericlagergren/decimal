@@ -3,6 +3,9 @@ package decimal
 import "testing"
 
 func TestDecNumberMathLimits(t *testing.T) {
+	if MaxScale < 999999999 {
+		t.Skip("the exponent limits do not fit a 32-bit int")
+	}
 	c := Context{Precision: 9, MaxScale: 999999999, MinScale: -999999999, DecNumberLimits: true}
 	// The restriction on powers is asymmetric for historical reasons.
 	// A caller that did not request that restriction retains the wider range.
