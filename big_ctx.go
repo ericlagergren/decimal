@@ -3517,8 +3517,28 @@ func (c Context) SetString(z *Big, s string) (*Big, bool) {
 	if c.OperatingMode == GDAWithDiagnostics {
 		c.OperatingMode = GDA
 	}
-	if _, ok := z.SetString(s); !ok {
+	old := z.Context.Conditions
+	z.Context.Conditions = 0
+	_, ok := z.SetString(s)
+	flags := z.Context.Conditions
+	z.Context.Conditions = old | flags
+	if !ok {
 		return nil, false
+	}
+	// If the exponent does not fit in an int, z holds a value chosen without
+	// regard to c. Substitute one beyond every limit of c with the same sign
+	// and let the final rounding choose the result and its conditions.
+	switch {
+	case flags&Overflow != 0:
+		z.setTriple(1, z.form&signbit, cst.MaxScaleInf)
+		z.Context.Conditions = old
+	case flags&Underflow != 0:
+		z.setTriple(1, z.form&signbit, -cst.MaxScaleInf)
+		z.Context.Conditions = old
+	case flags&Clamped != 0 && z.exp > 0:
+		z.exp = cst.MaxScaleInf
+	case flags&Clamped != 0:
+		z.exp = -cst.MaxScaleInf
 	}
 	if c.OperatingMode == GDA && z.IsNaN(0) {
 		// Big.SetString also accepts the extended qNaN spelling.
