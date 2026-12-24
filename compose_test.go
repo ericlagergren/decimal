@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestDecomposerRoundTrip(t *testing.T) {
+func TestComposeRoundTrip(t *testing.T) {
 	list := []struct {
 		N string // Name.
 		S string // String value.
@@ -26,7 +26,7 @@ func TestDecomposerRoundTrip(t *testing.T) {
 				t.Fatal("unable to set value")
 			}
 			set, set2 := &Big{}, &Big{}
-			f, n, c, e := d.Decompose(nil)
+			f, n, c, e := composeParts(d)
 			err := set.Compose(f, n, c, e)
 			if err == nil && item.E {
 				t.Fatal("expected error, got <nil>")
@@ -49,7 +49,7 @@ func TestDecomposerRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDecomposerCompose(t *testing.T) {
+func TestCompose(t *testing.T) {
 	list := []struct {
 		N string // Name.
 		S string // String value.
