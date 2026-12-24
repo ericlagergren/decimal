@@ -52,7 +52,9 @@ type Context struct {
 	// Err also considers the signal associated with each condition.
 	Conditions Condition
 
-	// RoundingMode determines how a decimal is rounded.
+	// RoundingMode determines how a decimal is rounded. Except in Go
+	// mode, Exp, Log and Log10 always use ToNearestEven instead.
+	// Sqrt does so in every mode.
 	RoundingMode RoundingMode
 
 	// OperatingMode which dictates how the decimal operates under certain

@@ -60,8 +60,8 @@ jobs:
         run: bash testdata/dectest/generate.bash
       - run: python3 -B -m unittest discover -s testdata/pytables
       - name: Generate the Python tables
-        run: bash testdata/pytables/generate.bash
-        env:
-          # Python rounds exp, ln and log10 to nearest in every mode.
-          DECIMAL_DIRECTED_REFERENCE: '1'
+        run: |
+          bash testdata/pytables/generate.bash
+          # Python can clamp a power to zero when rounding away from zero.
+          DECIMAL_DIRECTED_REFERENCE=1 bash testdata/pytables/generate.bash 2500 pow
       - run: go test -short -count=1 -v -run '^(TestDecTests|TestPytables)$' .

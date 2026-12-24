@@ -729,7 +729,7 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 	default:
 		return c.atan2(z, y, x)
 	}
-	return c.finish(z)
+	return c.round(c.fix(z))
 }
 
 // atan2 sets z to the correctly rounded angle for finite nonzero operands.
@@ -878,7 +878,20 @@ func (c Context) E(z *Big) *Big {
 	return c.Set(z, sum)
 }
 
+// halfEven returns c with the rounding mode of Exp, Log and Log10. The
+// General Decimal Arithmetic specification requires round-half-even for
+// them regardless of the context. Go mode uses the context's mode.
+func (c Context) halfEven() Context {
+	if c.OperatingMode != Go {
+		c.RoundingMode = ToNearestEven
+	}
+	return c
+}
+
 // Exp sets z to e**x and returns z.
+//
+// Except in Go mode, the result is always rounded to nearest, ties to even,
+// as required by the General Decimal Arithmetic specification.
 func (c Context) Exp(z, x *Big) *Big {
 	if x == nil {
 		return c.invalidOperand(z)
@@ -905,17 +918,16 @@ func (c Context) Exp(z, x *Big) *Big {
 	}
 
 	// Use the effective precision for argument reduction and guard digits.
-	c = c.dup()
+	c = c.dup().halfEven()
 	z = c.exp(z, x)
 	if z.IsFinite() && z.Sign() != 0 && z.Precision() < c.Precision {
-		s := min(c.Precision-z.Precision(), z.exp-c.etiny())
-		if s <= 0 {
-			return c.finish(z)
+		if s := min(c.Precision-z.Precision(), z.exp-c.etiny()); s > 0 {
+			c.shiftl(z, uint64(s))
+			z.exp -= s
 		}
-		c.shiftl(z, uint64(s))
-		z.exp -= s
 	}
-	return c.finish(z)
+	// Go mode is lossless only for addition, subtraction and multiplication.
+	return c.round(c.fix(z))
 }
 
 func (c Context) exp(z, x *Big) *Big {
@@ -983,8 +995,8 @@ func (c Context) exp(z, x *Big) *Big {
 
 	if x.IsInt() {
 		if v, ok := x.Uint64(); ok && v == 1 {
-			// e ** 1 = e
-			return c.E(z)
+			// e ** 1 = e. Keep guard digits for the final rounding.
+			return (Context{Precision: c.Precision + 8}).E(z)
 		}
 	}
 
@@ -996,6 +1008,8 @@ func (c Context) exp(z, x *Big) *Big {
 	old := z.Context.Conditions
 	work := c
 	work.Clamp = false // applies only to the final result
+	// Go mode would carry every digit through the recurrence.
+	work.OperatingMode = GDA
 	for {
 		// exp(x) = exp(x / 10^t) ^ (10^t)
 		z.Copy(x)
@@ -1369,6 +1383,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 }
 
 // Log sets z to the natural logarithm of x and returns z.
+// It rounds like Exp.
 func (c Context) Log(z, x *Big) *Big {
 	if x == nil {
 		return c.invalidOperand(z)
@@ -1395,14 +1410,17 @@ func (c Context) logRounded(z, x *Big, ten bool) *Big {
 	if c.precision() == UnlimitedPrecision {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
+	c = c.halfEven()
 	c.roundApprox(z, func(v *Big, digits int) {
 		ctx := Context{Precision: digits + 3}
 		ctx.log(v, x, ten)
+		v.Context.Conditions |= Inexact | Rounded // even for a cached constant
 	})
 	return z
 }
 
 // Log10 sets z to the common logarithm of x and returns z.
+// It rounds like Exp.
 func (c Context) Log10(z, x *Big) *Big {
 	if x == nil {
 		return c.invalidOperand(z)
@@ -1427,7 +1445,8 @@ func (c Context) Log10(z, x *Big) *Big {
 	}
 	if tpow {
 		z.SetMantScale(int64(x.adjusted()), 0)
-		return c.finish(z)
+		c = c.halfEven()
+		return c.round(c.fix(z))
 	}
 	return c.logRounded(z, x, true)
 }
@@ -2218,7 +2237,7 @@ func (c Context) Pow(z, x, y *Big) *Big {
 		} else {
 			work := Context{Precision: min(MaxPrecision, max(x.Precision(), 2*prec)+3)}
 			work.Sqrt(z, x)
-			c.finish(z)
+			c.round(c.fix(z))
 		}
 	case prec == UnlimitedPrecision:
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
