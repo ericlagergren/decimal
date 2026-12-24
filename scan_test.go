@@ -4,6 +4,8 @@ import (
 	"math/rand"
 	"strconv"
 	"testing"
+
+	"github.com/ericlagergren/decimal/internal/arith"
 )
 
 func randString() string {
@@ -103,6 +105,9 @@ func TestSetStringTwice(t *testing.T) {
 }
 
 func TestSetStringExponentRange(t *testing.T) {
+	if arith.MaxInt>>31 == 0 {
+		t.Skip("the literals test the limits of a 64-bit int")
+	}
 	const (
 		over  = Overflow | Inexact | Rounded
 		under = Underflow | Inexact | Rounded | Subnormal
@@ -155,6 +160,47 @@ func TestSetStringExponentRange(t *testing.T) {
 		}
 		if got := x.Context.Conditions; got != tc.cond {
 			t.Errorf("SetString(%q): got conditions %q, want %q", tc.in, got, tc.cond)
+		}
+	}
+}
+
+// The same limits written in terms of the platform's int.
+func TestSetStringExponentLimits(t *testing.T) {
+	max := strconv.FormatUint(uint64(arith.MaxInt), 10)
+	min := strconv.FormatUint(uint64(arith.MaxInt)+1, 10)
+	for _, tc := range []struct {
+		in   string
+		cond Condition
+	}{
+		{"1e" + max, 0},
+		{"1.5e" + max, 0},
+		{"0.001e" + max, 0},
+		{"15e" + max, Overflow | Inexact | Rounded},
+		{"-123.45e" + max, Overflow | Inexact | Rounded},
+		{"1e-" + min, 0},
+		{"0.1e-" + max, 0},
+		{"0.1e-" + min, Underflow | Inexact | Rounded | Subnormal},
+		{"-1.25e-" + min, Underflow | Inexact | Rounded | Subnormal},
+	} {
+		x, ok := new(Big).SetString(tc.in)
+		if !ok || x.Context.Conditions != tc.cond || x.Signbit() != (tc.in[0] == '-') {
+			t.Errorf("SetString(%q) = %s (%v), want conditions %v", tc.in, x, x.Context.Conditions, tc.cond)
+			continue
+		}
+		switch {
+		case tc.cond&Overflow != 0:
+			if !x.IsInf(0) {
+				t.Errorf("SetString(%q) = %s, want an infinity", tc.in, x)
+			}
+		case tc.cond&Underflow != 0:
+			if x.Sign() != 0 {
+				t.Errorf("SetString(%q) = %s, want zero", tc.in, x)
+			}
+		default:
+			// The exponent is preserved, so the text round-trips.
+			if y, _ := new(Big).SetString(x.String()); !x.IsFinite() || x.Sign() == 0 || y.CmpTotal(x) != 0 {
+				t.Errorf("SetString(%q) = %s, read back as %s", tc.in, x, y)
+			}
 		}
 	}
 }
