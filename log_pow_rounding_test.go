@@ -18,6 +18,9 @@ func checkApprox(t *testing.T, cases []approxCase) {
 	const flags = Inexact | Rounded
 	for _, tc := range cases {
 		c := Context{Precision: tc.prec, RoundingMode: tc.mode}
+		if tc.name != "Pow" {
+			c.OperatingMode = Go // honors directed modes for logarithms
+		}
 		for alias := 0; alias < 3; alias++ {
 			x, _ := new(Big).SetString(tc.x)
 			y, _ := new(Big).SetString(tc.y)

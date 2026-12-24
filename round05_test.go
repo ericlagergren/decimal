@@ -50,7 +50,7 @@ func TestRound05UpExp(t *testing.T) {
 		{1, -1, "0.9"},
 		{3, -1, "0.999"},
 	} {
-		c := Context{Precision: tc.p, RoundingMode: Round05Up}
+		c := Context{Precision: tc.p, RoundingMode: Round05Up, OperatingMode: Go}
 		z := c.Exp(new(Big), New(tc.sign, 10))
 		if z.String() != tc.want || z.Context.Conditions != Inexact|Rounded {
 			t.Errorf("precision %d: exp(%de-10) = %s (%v), want %s", tc.p, tc.sign, z, z.Context.Conditions, tc.want)

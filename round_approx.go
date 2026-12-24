@@ -25,7 +25,7 @@ func (c Context) roundApprox(z *Big, f func(v *Big, digits int)) *Big {
 		}
 		if v.Context.Conditions&Inexact == 0 {
 			z.Context.Conditions |= v.Context.Conditions
-			c.finish(z.Copy(&v))
+			c.round(c.fix(z.Copy(&v)))
 			return nil
 		}
 

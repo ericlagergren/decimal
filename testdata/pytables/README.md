@@ -38,10 +38,9 @@ may carry Go diagnostic IDs. Propagated NaN payloads must match.
 
 Only inexact powers may differ by one unit in the last place of the Python
 reference, with matching flags. The runner counts those separately. Exp,
-Log and Log10 are strict comparisons against Python, which rounds those
-operations to nearest with ties to even regardless of the requested mode.
-A difference here records a disagreement with Python and may still be
-within the arithmetic specification's error bound.
+Log and Log10 are strict comparisons against Python. Both round those
+operations to nearest with ties to even regardless of the requested mode,
+as the arithmetic specification requires.
 
 Each table reports its checked, failed, tolerated and skipped counts and
 prints up to five mismatches. Legacy NaN inputs to Cmp and Sign are counted
@@ -49,19 +48,18 @@ as skips because their results are undefined. New tables avoid those inputs.
 
 ## Checking directed rounding
 
-Python's native exp, ln and log10 use nearest-even. Some versions of Python's
-C decimal implementation also clamp extreme powers to zero under outward
-rounding. To test directed rounding separately, regenerate these four
-tables with the same inputs and modes.
+Some versions of Python's C decimal implementation clamp extreme powers to
+zero under outward rounding. To test directed rounding, regenerate the power
+table with the same inputs and modes.
 
 ```sh
-for op in exp log log10 pow; do
-    DECIMAL_DIRECTED_REFERENCE=1 bash testdata/pytables/generate.bash 2500 "$op"
-done
-go test -count=1 -v -run '^TestPytables$/(exponential-function|natural-logarithm|common-logarithm|power)$' .
+DECIMAL_DIRECTED_REFERENCE=1 bash testdata/pytables/generate.bash 2500 pow
+go test -count=1 -v -run '^TestPytables$/^power$' .
 ```
 
-For exp, ln and log10 the generator uses the neighbors of a
+The variable also affects exp, ln and log10. Those tables describe Go mode,
+which follows the rounding mode, and fail in the runner, which uses GDA.
+For them the generator uses the neighbors of a
 higher-precision, nearest-even result as bounds. Both endpoints must
 round to the same representation and flags in the target context.
 Ambiguous bounds trigger more precision, then a generation error if still
@@ -83,6 +81,6 @@ bounds the result. The generator uses the common rounded value when both
 endpoints agree and otherwise retains the native reference. The existing
 one-ULP tolerance for inexact powers is unchanged.
 
-This overwrites the four generated tables. Run the default generator
+This overwrites the generated table. Run the default generator
 again to restore native comparisons. A directed rounding mismatch alone
 does not establish a GDA conformance failure.

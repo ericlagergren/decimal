@@ -23,7 +23,7 @@ func TestExpDirectedLimits(t *testing.T) {
 		{"-1e-30", ToNegativeInf, "0.999", rounded},
 		{"-1e-30", AwayFromZero, "1.00", rounded},
 	} {
-		c := Context{Precision: 3, MaxScale: 2, MinScale: -2, RoundingMode: tc.mode}
+		c := Context{Precision: 3, MaxScale: 2, MinScale: -2, RoundingMode: tc.mode, OperatingMode: Go}
 		for _, alias := range []bool{false, true} {
 			x, _ := new(Big).SetString(tc.input)
 			z := new(Big)
