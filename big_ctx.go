@@ -890,6 +890,7 @@ func (c Context) exp(z, x *Big) *Big {
 	}
 	old := z.Context.Conditions
 	work := c
+	work.Clamp = false // applies only to the final result
 	for {
 		// exp(x) = exp(x / 10^t) ^ (10^t)
 		z.Copy(x)
@@ -1276,7 +1277,24 @@ func (c Context) Log(z, x *Big) *Big {
 	if c.logSpecials(z, x) {
 		return z
 	}
-	return c.finish(c.log(z, x, false))
+	if x.Cmp(one.get()) == 0 {
+		return z.SetUint64(0)
+	}
+	return c.logRounded(z, x, false)
+}
+
+// logRounded sets z to the correctly rounded value of log(x), or log10(x)
+// if ten. The result must be irrational, so that more digits always settle
+// the rounding decision.
+func (c Context) logRounded(z, x *Big, ten bool) *Big {
+	if c.precision() == UnlimitedPrecision {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
+	c.roundApprox(z, func(v *Big, digits int) {
+		ctx := Context{Precision: digits + 3}
+		ctx.log(v, x, ten)
+	})
+	return z
 }
 
 // Log10 sets z to the common logarithm of x and returns z.
@@ -1306,7 +1324,7 @@ func (c Context) Log10(z, x *Big) *Big {
 		z.SetMantScale(int64(x.adjusted()), 0)
 		return c.finish(z)
 	}
-	return c.finish(c.log(z, x, true))
+	return c.logRounded(z, x, true)
 }
 
 // logSpecials checks for special values (Inf, NaN, 0) for
@@ -1346,7 +1364,7 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 		}
 	}
 
-	// The caller applies the requested exponent limits in finish.
+	// The caller applies the requested exponent limits.
 	// The reduced logarithm and the base conversion can need a wider range.
 	c.MinScale, c.MaxScale = 0, 0
 	c.MinScaleSet, c.MaxScaleSet = false, false
@@ -2071,29 +2089,7 @@ func (c Context) Pow(z, x, y *Big) *Big {
 			neg := x.Signbit() && y.exp <= 0 && y.Int(nil).Bit(0) != 0
 			return z.SetUint64(1).SetSignbit(neg)
 		}
-		old := z.Context.Conditions
-		c.powInt(z, x, y)
-		// The finite, nonzero power may already have overflowed or
-		// underflowed in the wider half-even working context. Restore
-		// the endpoint chosen by the caller's rounding mode.
-		if z.IsInf(0) && c.precision() != UnlimitedPrecision {
-			if !c.RoundingMode.overflowToInf(!z.Signbit()) {
-				sign := 1
-				if z.Signbit() {
-					sign = -1
-				}
-				maxfor(&z.unscaled, c.precision(), sign)
-				return z.SetBigMantScale(&z.unscaled, -c.etop())
-			}
-		} else if z.IsFinite() && z.isZero() {
-			z.Context.Conditions = old | Subnormal | Underflow | Inexact | Rounded
-			if c.RoundingMode.needsInc(0, -1, !z.Signbit()) {
-				return z.setTriple(1, z.form, c.etiny())
-			}
-			z.Context.Conditions |= Clamped
-			return z.setZero(z.form, c.etiny())
-		}
-		return c.finish(z)
+		return c.powIntegral(z, x, y)
 	}
 
 	// Infinite exponents have exact limiting values except at one.
@@ -2119,9 +2115,37 @@ func (c Context) Pow(z, x, y *Big) *Big {
 			work.Sqrt(z, x)
 			c.finish(z)
 		}
+	case prec == UnlimitedPrecision:
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	case y.adjusted() < -prec-20:
+		// |y*ln(x)| < 10**-prec for every exponent of x. Only the side
+		// of one on which the power lies matters.
+		delta := New(1, prec+3)
+		delta.SetSignbit((cmp > 0) == y.Signbit())
+		work := Context{Precision: prec + 4}
+		var v Big
+		c.finishAngle(work.Add(&v, one.get(), delta))
+		z.Context.Conditions |= v.Context.Conditions
+		return z.Copy(&v)
 	default:
-		c.powDec(z, x, y)
-		c.finish(z)
+		// The power is irrational unless x is a perfect power. Look for
+		// a root only if the first attempt falls too close to a boundary.
+		attempts := 0
+		base, power, exact := x, y, false
+		v := c.roundApprox(z, func(v *Big, digits int) {
+			if attempts++; attempts == 2 {
+				base, power, exact = rationalPower(x, y)
+			}
+			ctx := Context{Precision: digits}
+			if exact {
+				ctx.powInt(v, base, power)
+			} else {
+				ctx.powDec(v, base, power)
+			}
+		})
+		if v != nil {
+			return c.powRange(z, v, false)
+		}
 	}
 
 	// Unlike square root, a non-integral power has full precision
@@ -2139,7 +2163,119 @@ func (c Context) Pow(z, x, y *Big) *Big {
 	return z
 }
 
-// powInt sets z = x**y for the integer y.
+// powIntegral sets z to the correctly rounded value of x**y for the nonzero
+// integer y and finite nonzero x.
+func (c Context) powIntegral(z, x, y *Big) *Big {
+	// A positive decimal exponent makes y even.
+	neg := x.Signbit() && y.exp <= 0 && y.Int(nil).Bit(0) != 0
+
+	// Do not expand an exponent that settles the result by its size alone.
+	if n := y.adjusted(); n > 19 {
+		// |ln(x)| >= |d| / max(1, |x|) for d = |x| - 1. Values of x
+		// outside [0.1, 10) have |log10(x)| >= 1.
+		scale, sign := 0, x.adjusted()
+		if sign == 0 || sign == -1 {
+			var d Big
+			ContextUnlimited.Sub(&d, d.CopyAbs(x), one.get())
+			if d.isZero() {
+				return c.powOne(z, x, y, neg)
+			}
+			scale, sign = min(0, d.adjusted()), d.Sign()
+		}
+		// The adjusted exponent of the result exceeds 10**20.
+		if n+scale-2 > 20 {
+			v := new(Big)
+			if (sign > 0) != y.Signbit() {
+				v.SetInf(false)
+			}
+			return c.powRange(z, v, neg)
+		}
+	}
+
+	if v := c.roundApprox(z, func(v *Big, digits int) {
+		ctx := Context{Precision: digits}
+		ctx.powInt(v, x, y)
+	}); v != nil {
+		return c.powRange(z, v, neg)
+	}
+	return z
+}
+
+// powOne sets z to x**y where |x| is one and y is too large to expand.
+// Positive powers of 1.00 gain two fractional zeros per factor.
+func (c Context) powOne(z, x, y *Big, neg bool) *Big {
+	if x.exp == 0 || y.Signbit() {
+		return z.SetUint64(1).SetSignbit(neg)
+	}
+	if c.precision() == UnlimitedPrecision {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
+	z.SetUint64(1)
+	n := min(c.precision()-1, -c.etiny())
+	c.shiftl(z, uint64(n))
+	z.exp = -n
+	z.Context.Conditions |= Rounded
+	return c.finish(z.SetSignbit(neg))
+}
+
+// powRange sets z to the result of a power whose approximation v left the
+// full exponent range. The exact power is finite and nonzero, so the
+// endpoint depends on the rounding mode.
+func (c Context) powRange(z, v *Big, neg bool) *Big {
+	var sign form
+	if neg {
+		sign = signbit
+	}
+	switch {
+	case v.IsNaN(0):
+		return c.OperatingMode.setNaN(z, v.Context.Conditions, qnan, 0)
+	case v.IsInf(0):
+		z.Context.Conditions |= Overflow | Inexact | Rounded
+		if c.precision() == UnlimitedPrecision || c.RoundingMode.overflowToInf(!neg) {
+			return z.SetInf(neg)
+		}
+		maxfor(&z.unscaled, c.precision(), +1)
+		return z.SetBigMantScale(&z.unscaled, -c.etop()).SetSignbit(neg)
+	default:
+		z.Context.Conditions |= Subnormal | Underflow | Inexact | Rounded
+		if c.RoundingMode.needsInc(0, -1, !neg) {
+			return z.setTriple(1, sign, c.etiny())
+		}
+		z.Context.Conditions |= Clamped
+		return z.setZero(sign, c.etiny())
+	}
+}
+
+// rationalPower rewrites x**y as s**n for an integer n if the power is
+// rational. Both x > 0 and x != 1 are required, and y must not be integral.
+func rationalPower(x, y *Big) (s, n *Big, ok bool) {
+	// For y = n/d in lowest terms, x must be the d-th power of a decimal
+	// s != 1. That bounds d by the size of x. The coefficient of y can
+	// cancel fewer than four factors of two or five per digit.
+	if -y.exp > 4*y.Precision()+64 {
+		return x, y, false
+	}
+	r := y.Rat(nil)
+	limit := 4 * (int64(x.Precision()) + int64(arith.Abs(int64(x.exp))) + 1)
+	if !r.Denom().IsInt64() || r.Denom().Int64() > limit {
+		return x, y, false
+	}
+	d := new(Big).SetBigMantScale(r.Denom(), 0)
+	inv := ContextUnlimited.Quo(new(Big), one.get(), d)
+
+	// The root has at most as many digits as x.
+	ctx := Context{Precision: x.Precision() + 3}
+	s = ctx.powDec(new(Big), x, inv)
+	s = ctx.Reduce(s)
+	check := ctx.powInt(new(Big), s, d)
+	if check.Context.Conditions&Inexact != 0 || check.Cmp(x) != 0 {
+		return x, y, false
+	}
+	return s, new(Big).SetBigMantScale(r.Num(), 0), true
+}
+
+// powInt sets z = x**y for the integer y. The relative error is less than
+// 10**-c.Precision. The result is exact unless Inexact is raised.
 func (c Context) powInt(z, x, y *Big) *Big {
 	ctx := Context{
 		// Repeated squaring amplifies early rounding errors by up
