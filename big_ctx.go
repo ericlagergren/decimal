@@ -831,10 +831,19 @@ func (c Context) Cos(z, x *Big) *Big {
 }
 
 // Ceil sets z to the least integer value greater than or equal
-// to x and returns z.
+// to x and returns z. Like Floor, it does not round to the precision.
 func (c Context) Ceil(z, x *Big) *Big {
-	// ceil(x) = -floor(-x)
-	return c.Neg(z, c.Floor(z, z.CopyNeg(x)))
+	if c.CheckNaNs(z, x, nil) {
+		return z
+	}
+	negative := c.RoundingMode == ToNegativeInf
+	c.RoundingMode = ToPositiveInf
+	c.RoundToInt(z.Copy(x))
+	if z.IsFinite() && z.isZero() {
+		// The sign of a zero result follows the rules for addition.
+		z.SetSignbit(negative)
+	}
+	return z
 }
 
 // E sets z to the mathematical constant e and returns z.
@@ -1268,7 +1277,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 	coeff(&root, p)
 	tail := false
 	if !q.isZero() {
-		gap := p.adjusted() - q.adjusted()
+		gap := subExp(p.adjusted(), q.adjusted())
 		// For a sufficiently large gap, the positive correction is
 		// smaller than both the guard digit and the last digit of p.
 		// With unlimited precision the analogous test proves that, at
@@ -1854,7 +1863,7 @@ func (c Context) mul(z, x, y *Big) *Big {
 
 	if x.IsFinite() && y.IsFinite() {
 		z.form = finite | sign
-		z.exp = x.exp + y.exp
+		z.exp = addExp(x.exp, y.exp)
 
 		// Multiplication is simple, so inline it.
 		if x.isCompact() {
@@ -2376,7 +2385,7 @@ func (c Context) powInt(z, x, y *Big) *Big {
 	ctx := Context{
 		// Repeated squaring amplifies early rounding errors by up
 		// to the exponent. Keep its digit count plus guard digits.
-		Precision: min(UnlimitedPrecision, c.precision()+y.Precision()-y.Scale()+8),
+		Precision: min(UnlimitedPrecision, addExp(c.precision()+y.Precision()+8, -y.Scale())),
 	}
 
 	if yy, ok := y.Uint64(); ok {
@@ -2602,10 +2611,10 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	}
 	if x.isZero() {
 		// 0 / y
-		return c.fix(z.setZero(sign, x.exp-y.exp))
+		return c.fix(z.setZero(sign, subExp(x.exp, y.exp)))
 	}
 
-	ideal := x.exp - y.exp
+	ideal := subExp(x.exp, y.exp)
 	m, prec := c.RoundingMode, c.precision()
 	if prec == UnlimitedPrecision {
 		m = unnecessary
@@ -2614,7 +2623,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 
 	// Find the quotient's adjusted exponent before rounding. Equal
 	// significands give an exact power of ten, not an extra digit.
-	adj := x.adjusted() - y.adjusted()
+	adj := subExp(x.adjusted(), y.adjusted())
 	var xb, yb *big.Int
 	if x.isCompact() && y.isCompact() {
 		if cmpNorm(y.compact, y.Precision(), x.compact, x.Precision()) {
@@ -2630,6 +2639,12 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		if cmpNormBig(&z.unscaled, yb, y.Precision(), xb, x.Precision()) {
 			adj--
 		}
+	}
+
+	if ideal >= cst.MaxScaleInf {
+		// Overflow regardless of the coefficients. The exponents may
+		// have saturated, so the arithmetic below does not apply.
+		return c.fix(z.setTriple(1, sign, cst.MaxScaleInf))
 	}
 
 	// Avoid constructing a huge denominator for values below half
@@ -2925,6 +2940,10 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 
 // QuoRem sets z to the quotient x / y and r to the remainder x % y, such that
 // x = z * y + r, and returns the pair (z, r).
+//
+// For infinities, NaNs and division by zero, z and r are the results of
+// QuoInt and Rem. If the quotient has more digits than the precision, both
+// are NaN and signal DivisionImpossible.
 func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 	if x == nil || y == nil {
 		return c.invalidOperand(z), c.invalidOperand(r)
@@ -2938,59 +2957,33 @@ func (c Context) QuoRem(z, x, y, r *Big) (*Big, *Big) {
 		return z, r
 	}
 
-	sign := (x.form & signbit) ^ (y.form & signbit)
-	if x.IsFinite() && y.IsFinite() {
-		exp := min(x.exp, y.exp)
-		if y.isZero() {
-			if x.isZero() {
-				// 0 / 0
-				c.OperatingMode.setNaN(z, InvalidOperation|DivisionUndefined, qnan, quo00)
-				c.OperatingMode.setNaN(r, InvalidOperation|DivisionUndefined, qnan, quo00)
-				return z, r
-			}
-			// x / 0
-			z.Context.Conditions |= DivisionByZero
-			r.Context.Conditions |= DivisionByZero
-			return z.SetInf(sign != 0), r.SetInf(x.Signbit())
-		}
-		if x.isZero() {
-			// 0 / y
-			z.setZero((x.form^y.form)&signbit, 0)
-			r.setZero(x.form, exp)
-			return c.fix(z), c.fix(r)
-		}
-		z, r = c.quorem(z, r, x, y)
-		z.exp = 0
-		r.exp = exp
-		return z, r
+	if !x.IsFinite() || !y.IsFinite() || y.isZero() {
+		// The outputs can differ in value and conditions. Compute the
+		// remainder first since z may alias either operand.
+		var rem Big
+		rem.Context = r.Context
+		c.Rem(&rem, x, y)
+		c.QuoInt(z, x, y)
+		r.Context.Conditions = rem.Context.Conditions
+		return z, r.setShared(&rem)
 	}
 
-	// NaN / NaN
-	// NaN / y
-	// x / NaN
-	// Either input may alias z. Capture the signal before quieting it.
-	signaling := x.IsNaN(-1) || y.IsNaN(-1)
-	if c.checkNaNs(z, x, y) {
-		if signaling {
-			r.Context.Conditions |= InvalidOperation
-		}
-		return z, r.Copy(z)
+	// Read both operands before writing the outputs.
+	exp := min(x.exp, y.exp)
+	rsign := x.form & signbit
+	if x.isZero() {
+		// 0 / y
+		z.setZero(rsign^y.form&signbit, 0)
+		r.setZero(rsign, exp)
+		return c.fix(z), c.fix(r)
 	}
-
-	if x.form&inf != 0 {
-		if y.form&inf != 0 {
-			// ±Inf / ±Inf
-			c.OperatingMode.setNaN(z, InvalidOperation, qnan, quoinfinf)
-			r.Context.Conditions |= InvalidOperation
-			return z, r.Copy(z)
-		}
-		// ±Inf / y
-		return z.SetInf(sign != 0), r.SetInf(x.form&signbit != 0)
+	z, r = c.quorem(z, r, x, y)
+	z.exp = 0
+	r.exp = exp
+	if z.IsFinite() && z.Precision() > c.precision() {
+		c.OperatingMode.setNaN(z, DivisionImpossible, qnan, quointprec)
+		c.OperatingMode.setNaN(r, DivisionImpossible, qnan, quointprec)
 	}
-	// x / ±Inf
-	z.Context.Conditions |= Clamped
-	z.setZero(sign, c.etiny())
-	r.setZero(x.form&signbit, 0)
 	return z, r
 }
 
@@ -2998,7 +2991,7 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 	m := c.RoundingMode
 	zp := c.precision()
 
-	if x.adjusted()-y.adjusted() > zp {
+	if subExp(x.adjusted(), y.adjusted()) > zp {
 		if z0 != nil {
 			c.OperatingMode.setNaN(z0, DivisionImpossible, qnan, quorem_)
 		}
@@ -3601,7 +3594,7 @@ func (c Context) Sub(z, x, y *Big) *Big {
 		return c.Set(z, x)
 	}
 	// x - ±Inf
-	return z.Neg(y)
+	return c.Neg(z, y)
 }
 
 // Tan returns the tangent, in radians, of x.

@@ -128,6 +128,32 @@ func (z *Big) invalidContext(c Context) bool {
 	return true
 }
 
+// addExp returns x + y. A sum that does not fit in an int saturates to a
+// value beyond every permitted exponent, so that later range checks see
+// an overflow or underflow instead of a wrapped exponent.
+func addExp(x, y int) int {
+	z := x + y
+	if x > 0 && y > 0 && z <= 0 {
+		return cst.MaxScaleInf
+	}
+	if x < 0 && y < 0 && z >= 0 {
+		return -cst.MaxScaleInf
+	}
+	return z
+}
+
+// subExp is like addExp but returns x - y.
+func subExp(x, y int) int {
+	z := x - y
+	if x >= 0 && y < 0 && z < 0 {
+		return cst.MaxScaleInf
+	}
+	if x < 0 && y > 0 && z >= 0 {
+		return -cst.MaxScaleInf
+	}
+	return z
+}
+
 // copybits can be useful when we want to allocate a big.Int without calling
 // new or big.Int.Set. For example:
 //

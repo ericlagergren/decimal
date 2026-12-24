@@ -795,6 +795,8 @@ func (x *Big) Format(s fmt.State, c rune) {
 	prec, hasPrec := s.Precision()
 	if !hasPrec {
 		prec = x.Precision()
+	} else if prec == 0 && c != 'f' && c != 'F' {
+		prec = 1 // like %g in the fmt package
 	}
 	width, hasWidth := s.Width()
 	if !hasWidth {
@@ -808,7 +810,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 		lpSpace = width != noWidth && !dash && !lpZero
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
-		f       = formatter{prec: prec, width: width}
+		f       = formatter{prec: prec}
 		e       = sciE[x.Context.OperatingMode]
 	)
 
@@ -1151,7 +1153,7 @@ func (x *Big) MarshalText() ([]byte, error) {
 	}
 	var (
 		b = new(bytes.Buffer)
-		f = formatter{w: b, prec: x.Precision(), width: noWidth}
+		f = formatter{w: b, prec: x.Precision()}
 		e = sciE[x.Context.OperatingMode]
 	)
 	b.Grow(x.Precision())
@@ -1846,7 +1848,7 @@ func (x *Big) String() string {
 	}
 	var (
 		b = new(strings.Builder)
-		f = formatter{w: b, prec: x.Precision(), width: noWidth}
+		f = formatter{w: b, prec: x.Precision()}
 		e = sciE[x.Context.OperatingMode]
 	)
 	b.Grow(x.Precision())
