@@ -50,8 +50,11 @@ type Walliser interface {
 // The fraction is evaluated in a top-down manner, using the
 // recurrence algorithm discovered by John Wallis. For more
 // information on continued fraction representations, see the
-// Lentz function. By default, Wallis stops when consecutive
-// rounded convergents agree. A Walliser may supply a tolerance.
+// Lentz function. By default, Wallis carries a few guard digits,
+// stops when consecutive convergents agree beyond the precision of
+// c, and applies c to the result. With a Walliser, it uses c for
+// all operations and the tolerance supplied, if any.
+// A convergent with a zero denominator is skipped unless it is the last.
 func (c Context) Wallis(z *Big, g Generator) *Big {
 	if cg, ok := g.(Contexter); ok {
 		c = cg.Context()
@@ -62,8 +65,15 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 
 	a, a_1, b, b_1, p := new(Big), new(Big), new(Big), new(Big), new(Big)
 	var eps *Big
+	work, digits := c, c.precision()+guardDigits
 	if ws, ok := g.(Walliser); ok {
 		a, a_1, b, b_1, p, eps = ws.Wallis()
+		digits = 0
+	} else if c.precision() == UnlimitedPrecision {
+		digits = 0
+	} else {
+		// At low precision the rounded convergents can alternate forever.
+		work = Context{Precision: min(digits+3, MaxPrecision)}
 	}
 
 	t := g.Term()
@@ -72,6 +82,7 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 	b_1.SetUint64(0)
 	b.SetUint64(1)
 	p.Copy(a)
+	havePrev := true // p holds the previous convergent
 
 	// A finite fraction may consist of B0 alone. Delay writing z until
 	// the generator has had a chance to read its input for the next term.
@@ -82,24 +93,40 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 		t = g.Term()
 
 		z.Copy(a)
-		c.FMA(a, a, t.B, c.Mul(a_1, a_1, t.A))
+		work.FMA(a, a, t.B, work.Mul(a_1, a_1, t.A))
 		a_1.Copy(z)
 
 		z.Copy(b)
-		c.FMA(b, b, t.B, c.Mul(b_1, b_1, t.A))
+		work.FMA(b, b, t.B, work.Mul(b_1, b_1, t.A))
 		b_1.Copy(z)
 
-		c.Quo(z, a, b)
-		if !z.IsFinite() || z.Cmp(p) == 0 {
+		if a.IsFinite() && b.IsFinite() && b.isZero() && !a.isZero() && g.Next() {
+			// This convergent is infinite, but later ones need not be.
+			// Do not compare across it. If the next partial denominator
+			// is zero, that would match without any convergence.
+			havePrev = false
+			continue
+		}
+
+		work.Quo(z, a, b)
+		if !z.IsFinite() || havePrev && z.Cmp(p) == 0 {
 			break
 		}
-		if eps != nil && c.Sub(p, z, p).CmpAbs(eps) <= 0 {
+		if havePrev && eps != nil && work.Sub(p, z, p).CmpAbs(eps) <= 0 {
+			break
+		}
+		if havePrev && digits > 0 && !z.isZero() &&
+			work.Sub(p, z, p).adjusted() < z.adjusted()-digits {
 			break
 		}
 		p.Copy(z)
+		havePrev = true
 		if !g.Next() {
 			break
 		}
+	}
+	if digits > 0 {
+		return c.round(c.fix(z))
 	}
 	return z
 }
@@ -114,6 +141,7 @@ type Lentzer interface {
 	// contexts stored on f, Δ, C, and D.
 	//
 	// eps should be a sufficiently small decimal, likely 1e-15 or smaller.
+	// A tolerance below the resolution of the Context has no further effect.
 	//
 	// For more information, refer to "Numerical Recipes in C: The Art of
 	// Scientific Computing" (ISBN 0-521-43105-5), pg 171.
@@ -121,6 +149,10 @@ type Lentzer interface {
 }
 
 var tiny = New(10, 60)
+
+// guardDigits is the number of digits beyond the precision of the result to
+// which consecutive convergents must agree by default.
+const guardDigits = 5
 
 // Lentz sets z to the result of the continued fraction provided
 // by the Generator and returns z.
@@ -150,6 +182,9 @@ var tiny = New(10, 60)
 // If the first call to the Generator's Next method returns
 // false, the result of Lentz is undefined.
 //
+// Intermediate results carry a few guard digits, rounded to nearest and
+// without exponent limits. The Context applies to the result.
+//
 // Note: the accuracy of the result may be affected by the
 // precision of intermediate results. If larger precision is
 // desired, use a higher precision Context or a Generator that
@@ -169,7 +204,17 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 	if lz, ok := g.(Lentzer); ok {
 		f, Δ, C, D, eps = lz.Lentz()
 	} else {
-		eps = New(1, c.precision()+5)
+		eps = New(1, c.precision()+guardDigits)
+	}
+
+	// The last factor Δ approaches one only up to rounding errors. Evaluate
+	// it with guard digits, and never wait for a difference below them.
+	work := Context{Precision: UnlimitedPrecision}
+	if p := c.precision(); p != UnlimitedPrecision {
+		work.Precision = min(p+guardDigits+3, MaxPrecision)
+		if limit := New(1, p+guardDigits); eps.CmpAbs(limit) < 0 {
+			eps = limit
+		}
 	}
 	// Generator-provided scratch space may have been used before.
 	f.Context.Conditions, C.Context.Conditions, D.Context.Conditions = 0, 0, 0
@@ -177,7 +222,7 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 	// Only a zero denominator requires the modified Lentz safeguard.
 	tiny := tiny
 	if eps.Scale() > tiny.Scale() {
-		tiny = New(10, min(eps.Scale()*2, c.emax()))
+		tiny = New(10, min(eps.Scale()*2, MaxScale))
 	}
 
 	t := g.Term()
@@ -196,7 +241,7 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 	for f.IsFinite() {
 		t = g.Term()
 
-		c.FMA(D, t.A, D, t.B)
+		work.FMA(D, t.A, D, t.B)
 		if D.IsFinite() && D.isZero() {
 			D.Copy(tiny)
 		}
@@ -209,16 +254,16 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 			C.Copy(t.B)
 			afterZero = false
 		} else if C.IsFinite() && C.isZero() {
-			c.Mul(f, Δ, t.A)
-			c.Quo(f, f, D)
+			work.Mul(f, Δ, t.A)
+			work.Quo(f, f, D)
 			if !f.IsFinite() || !g.Next() {
 				break
 			}
-			c.Quo(D, one.get(), D)
+			work.Quo(D, one.get(), D)
 			afterZero = true
 			continue
 		} else {
-			c.Add(C, t.B, c.Quo(C, t.A, C))
+			work.Add(C, t.B, work.Quo(C, t.A, C))
 		}
 
 		if C.IsFinite() && C.isZero() {
@@ -227,32 +272,32 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 				break
 			}
 			Δ.Context.Conditions = 0
-			c.Quo(Δ, f, D) // A_{j-1}/B_j
+			work.Quo(Δ, f, D) // A_{j-1}/B_j
 			f.Context.Conditions |= Δ.Context.Conditions
 			f.SetUint64(0)
-			c.Quo(D, one.get(), D)
+			work.Quo(D, one.get(), D)
 			continue
 		}
 
 		// Set D_j = 1/D_j
-		c.Quo(D, one.get(), D)
+		work.Quo(D, one.get(), D)
 
 		// Set Δ_j = C_j*D_j
 		// Keep rounding from the update, excluding the convergence test.
 		Δ.Context.Conditions = 0
-		c.Mul(Δ, C, D)
+		work.Mul(Δ, C, D)
 		f.Context.Conditions |= Δ.Context.Conditions
 
 		// Set f_j = f{_j-1}*Δ_j
-		c.Mul(f, f, Δ)
+		work.Mul(f, f, Δ)
 
 		// If |Δ_j - 1| < eps then exit
-		if c.Sub(Δ, Δ, one.get()).CmpAbs(eps) < 0 || !g.Next() {
+		if work.Sub(Δ, Δ, one.get()).CmpAbs(eps) < 0 || !g.Next() {
 			break
 		}
 	}
 	z.Context.Conditions |= f.Context.Conditions | C.Context.Conditions | D.Context.Conditions
-	return c.Set(z, f)
+	return c.round(c.fix(z.Copy(f)))
 }
 
 /*
