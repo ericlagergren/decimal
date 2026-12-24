@@ -767,10 +767,19 @@ func (c Context) Cos(z, x *Big) *Big {
 }
 
 // Ceil sets z to the least integer value greater than or equal
-// to x and returns z.
+// to x and returns z. Like Floor, it does not round to the precision.
 func (c Context) Ceil(z, x *Big) *Big {
-	// ceil(x) = -floor(-x)
-	return c.Neg(z, c.Floor(z, z.CopyNeg(x)))
+	if c.CheckNaNs(z, x, nil) {
+		return z
+	}
+	negative := c.RoundingMode == ToNegativeInf
+	c.RoundingMode = ToPositiveInf
+	c.RoundToInt(z.Copy(x))
+	if z.IsFinite() && z.isZero() {
+		// The sign of a zero result follows the rules for addition.
+		z.SetSignbit(negative)
+	}
+	return z
 }
 
 // E sets z to the mathematical constant e and returns z.
@@ -3385,7 +3394,7 @@ func (c Context) Sub(z, x, y *Big) *Big {
 		return c.Set(z, x)
 	}
 	// x - ±Inf
-	return z.Neg(y)
+	return c.Neg(z, y)
 }
 
 // Tan returns the tangent, in radians, of x.
