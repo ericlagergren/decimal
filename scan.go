@@ -306,7 +306,7 @@ Loop:
 		// directly instead of constructing a power of ten in BigLength.
 		// Keep the original buffer length for the scale below.
 		digits := bytes.TrimLeft(buf, "0")
-		z.unscaled.SetString(string(digits), 10)
+		arith.SetDigits(&z.unscaled, digits)
 		z.compact = c.Inflated
 		z.precision = len(digits)
 	} else {
