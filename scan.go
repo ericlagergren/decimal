@@ -2,6 +2,7 @@ package decimal
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"math"
 	"strconv"
@@ -17,7 +18,7 @@ func (z *Big) conversionSyntax() {
 	z.Context.Conditions |= ConversionSyntax
 }
 
-func (z *Big) scan(r io.ByteScanner) error {
+func (z *Big) scan(r *byteScanner) error {
 	if debug {
 		defer func() { z.validate() }()
 	}
@@ -111,7 +112,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 	return nil
 }
 
-func scanSign(r io.ByteScanner) (bool, error) {
+func scanSign(r *byteScanner) (bool, error) {
 	ch, err := r.ReadByte()
 	if err != nil {
 		return false, err
@@ -126,7 +127,7 @@ func scanSign(r io.ByteScanner) (bool, error) {
 	}
 }
 
-func (z *Big) scanForm(r io.ByteScanner) (form, error) {
+func (z *Big) scanForm(r *byteScanner) (form, error) {
 	ch, err := r.ReadByte()
 	if err != nil {
 		return 0, err
@@ -206,7 +207,7 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 	return qnan, nil
 }
 
-func (z *Big) scanInfinity(r io.ByteScanner) (form, error) {
+func (z *Big) scanInfinity(r *byteScanner) (form, error) {
 	const (
 		s = "infinity"
 	)
@@ -235,7 +236,7 @@ func (z *Big) scanInfinity(r io.ByteScanner) (form, error) {
 	return inf, nil
 }
 
-func (z *Big) scanMant(r io.ByteScanner) (err error) {
+func (z *Big) scanMant(r *byteScanner) (err error) {
 	buf := make([]byte, 0, 20)
 	seenDot := false
 	dot := 0
@@ -318,7 +319,7 @@ Loop:
 	return nil
 }
 
-func (z *Big) scanExponent(r io.ByteScanner) error {
+func (z *Big) scanExponent(r *byteScanner) error {
 	ch, err := r.ReadByte()
 	if err != nil {
 		if err == io.EOF {
@@ -405,5 +406,34 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		}
 		z.exp += int(exp)
 	}
+	return nil
+}
+
+// byteScanner is an io.ByteScanner over s, or over b if it is not nil. The
+// scan methods take this concrete type so that it does not escape to the heap.
+type byteScanner struct {
+	s string
+	b []byte
+	i int // next byte to read
+}
+
+func (r *byteScanner) ReadByte() (c byte, err error) {
+	switch {
+	case r.b != nil && r.i < len(r.b):
+		c = r.b[r.i]
+	case r.b == nil && r.i < len(r.s):
+		c = r.s[r.i]
+	default:
+		return 0, io.EOF
+	}
+	r.i++
+	return c, nil
+}
+
+func (r *byteScanner) UnreadByte() error {
+	if r.i <= 0 {
+		return errors.New("decimal: UnreadByte at the beginning of the input")
+	}
+	r.i--
 	return nil
 }

@@ -144,6 +144,17 @@ func (f *formatter) writeSign(neg bool) {
 	}
 }
 
+// writeZeros writes n zeros. Unlike io.CopyN, it does not allocate.
+func (f *formatter) writeZeros(n int) {
+	const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+	for ; n > len(zeros); n -= len(zeros) {
+		f.WriteString(zeros)
+	}
+	if n > 0 {
+		f.WriteString(zeros[:n])
+	}
+}
+
 func (f *formatter) format(x *Big, format format, e byte) {
 	if x == nil {
 		f.WriteString("<nil>")
@@ -227,7 +238,7 @@ func (f *formatter) format(x *Big, format format, e byte) {
 		// No decimal places, write b and fill with zeros.
 		if format == plain && exp > 0 {
 			f.Write(b)
-			io.CopyN(f, zeroReader{}, int64(exp))
+			f.writeZeros(exp)
 			return
 		}
 	}
@@ -272,7 +283,7 @@ func (f *formatter) formatPlain(b []byte, exp int) {
 	// log10(b) < scale, so before p "0s" and before b: 0.00000123456
 	default:
 		f.WriteString(zeroRadix)
-		io.CopyN(f, zeroReader{}, -int64(radix))
+		f.writeZeros(-radix)
 		f.Write(b)
 	}
 }

@@ -1772,7 +1772,7 @@ var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|(i
 // SetString will only return (nil, false) if a library error
 // occurs. In general, it safe to ignore the bool result.
 func (z *Big) SetString(s string) (*Big, bool) {
-	switch z.scan(strings.NewReader(s)) {
+	switch z.scan(&byteScanner{s: s}) {
 	case nil:
 	case io.EOF, io.ErrUnexpectedEOF:
 		// A string is a complete input. Empty and truncated literals
@@ -1902,7 +1902,7 @@ func (z *Big) UnmarshalJSON(data []byte) error {
 
 // UnmarshalText implements encoding.TextUnmarshaler.
 func (z *Big) UnmarshalText(data []byte) error {
-	return z.scan(bytes.NewReader(data))
+	return z.scan(&byteScanner{b: data})
 }
 
 // validate ensures x's internal state is correct. There's no need for it to
