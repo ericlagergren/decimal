@@ -1,4 +1,4 @@
-# decimal [![Build Status](https://travis-ci.org/ericlagergren/decimal.png?branch=master)](https://travis-ci.org/ericlagergren/decimal) [![GoDoc](https://godoc.org/github.com/ericlagergren/decimal?status.svg)](https://godoc.org/github.com/ericlagergren/decimal)
+# decimal [![Test](https://github.com/ericlagergren/decimal/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ericlagergren/decimal/actions/workflows/test.yml) [![GoDoc](https://godoc.org/github.com/ericlagergren/decimal?status.svg)](https://godoc.org/github.com/ericlagergren/decimal)
 
 `decimal` implements arbitrary precision, decimal floating-point numbers, per 
 the [General Decimal Arithmetic](http://speleotrove.com/decimal/) specification.
