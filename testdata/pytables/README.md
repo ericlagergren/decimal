@@ -9,7 +9,7 @@ DECIMAL_REQUIRE_FIXTURES=1 go test -count=1 -v -run '^TestPytables$' .
 ```
 
 The generator writes 2,500 gzip-compressed cases per supported operation.
-The 25 tables cover all seven rounding modes in a fixed rotation. Shift and
+The 25 tables cover seven rounding modes in a fixed rotation. Shift and
 base-b logarithm lack corresponding Big methods and are omitted. Generated
 tables are ignored by Git. Regenerate old tables to remove stale conditions
 from operand preparation, including square-root row 1922.
@@ -49,25 +49,40 @@ as skips because their results are undefined. New tables avoid those inputs.
 
 ## Checking directed rounding
 
-Python's native exp, ln and log10 use nearest-even. To test the library's
-results against directed rounding as a separate experiment, regenerate
-those three tables with the same inputs and modes.
+Python's native exp, ln and log10 use nearest-even. Some versions of Python's
+C decimal implementation also clamp extreme powers to zero under outward
+rounding. To test directed rounding separately, regenerate these four
+tables with the same inputs and modes.
 
 ```sh
-for op in exp log log10; do
+for op in exp log log10 pow; do
     DECIMAL_DIRECTED_REFERENCE=1 bash testdata/pytables/generate.bash 2500 "$op"
 done
-go test -count=1 -v -run '^TestPytables$/(exponential-function|natural-logarithm|common-logarithm)$' .
+go test -count=1 -v -run '^TestPytables$/(exponential-function|natural-logarithm|common-logarithm|power)$' .
 ```
 
-The generator uses the neighbors of a higher-precision, nearest-even
-result as bounds. Both endpoints must round to the same representation
-and flags in the target context. Ambiguous bounds trigger more precision,
-then a generation error if still unresolved. For positive exp results
-beyond the wider exponent range, the target context rounds an explicit
+For exp, ln and log10 the generator uses the neighbors of a
+higher-precision, nearest-even result as bounds. Both endpoints must
+round to the same representation and flags in the target context.
+Ambiguous bounds trigger more precision, then a generation error if still
+unresolved. For positive exp results beyond the wider exponent range,
+the target context rounds an explicit
 overflow or underflow instead. Exact results, special inputs and the
 three nearest modes retain Python's native behavior.
 
-This overwrites the three generated tables. Run the default generator
+For power, if a finite nonzero base and finite exponent produce an
+underflowed zero, the exact result is nonzero. In directed modes the
+generator divides a signed minimum subnormal by ten in the requested
+context to obtain the endpoint and flags. This
+preserves signed zero and Clamped for inward rounding. The default run
+still compares against Python's native power implementation.
+
+For inexact normal powers with a positive finite base and a positive
+integer exponent below 2^64, repeated multiplication rounded down and up
+bounds the result. The generator uses the common rounded value when both
+endpoints agree and otherwise retains the native reference. The existing
+one-ULP tolerance for inexact powers is unchanged.
+
+This overwrites the four generated tables. Run the default generator
 again to restore native comparisons. A directed rounding mismatch alone
 does not establish a GDA conformance failure.

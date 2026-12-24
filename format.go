@@ -32,37 +32,19 @@ func roundString(b []byte, mode RoundingMode, pos bool, prec int) []byte {
 		return b[:prec]
 	}
 
-	b = b[:prec+1]
+	// Compare every discarded digit with half a unit in the last place.
+	// A leading 5 is a tie only if nothing but zeros follows it.
+	half := int(b[prec]) - '5'
+	if half == 0 && !allZeros(b[prec+1:]) {
+		half = 1
+	}
 	i := prec - 1
-
-	// Blindly increment b[i] and handle possible carries later.
-	switch mode {
-	case AwayFromZero:
-		b[i]++
-	case ToZero:
-		// OK
-	case ToPositiveInf:
-		if pos {
-			b[i]++
-		}
-	case ToNegativeInf:
-		if !pos {
-			b[i]++
-		}
-	case ToNearestEven:
-		if b[i+1] > '5' || b[i+1] == '5' && b[i]%2 != 0 {
-			b[i]++
-		}
-	case ToNearestAway:
-		if b[i+1] >= '5' {
-			b[i]++
-		}
-	case ToNearestTowardZero:
-		if b[i+1] > '5' {
-			b[i]++
-		}
+	if !mode.needsInc(uint64(b[i]-'0'), half, pos) {
+		return b[:prec]
 	}
 
+	b = b[:prec+1]
+	b[i]++
 	if b[i] != '9'+1 {
 		return b[:prec]
 	}
@@ -130,6 +112,7 @@ type formatter struct {
 		WriteString(string) (int, error)
 	}
 	sign  byte  // leading '+' or ' ' flag
+	fixed bool  // prec was derived from a number of places after the radix
 	prec  int   // total precision
 	width int   // min width
 	n     int64 // cumulative number of bytes written to w
@@ -152,7 +135,15 @@ func (f *formatter) Write(p []byte) (n int, err error) {
 	return n, err
 }
 
-var sciE = [2]byte{GDA: 'E', Go: 'e'}
+var sciE = [...]byte{GDA: 'E', Go: 'e', GDAWithDiagnostics: 'E'}
+
+func (f *formatter) writeSign(neg bool) {
+	if neg {
+		f.WriteByte('-')
+	} else if f.sign != 0 {
+		f.WriteByte(f.sign)
+	}
+}
 
 func (f *formatter) format(x *Big, format format, e byte) {
 	if x == nil {
@@ -163,10 +154,10 @@ func (f *formatter) format(x *Big, format format, e byte) {
 	o := x.Context.OperatingMode
 	if x.isSpecial() {
 		switch o {
-		case GDA:
+		case GDA, GDAWithDiagnostics:
 			f.WriteString(x.form.String())
-			if x.IsNaN(0) && x.compact != 0 {
-				f.WriteString(strconv.FormatUint(x.compact, 10))
+			if x.IsNaN(0) {
+				f.WriteString(x.PayloadDigits())
 			}
 		case Go:
 			if x.IsNaN(0) {
@@ -192,11 +183,7 @@ func (f *formatter) format(x *Big, format format, e byte) {
 	}
 
 	neg := x.Signbit()
-	if neg {
-		f.WriteByte('-')
-	} else if f.sign != 0 {
-		f.WriteByte(f.sign)
-	}
+	f.writeSign(neg)
 
 	var (
 		b   []byte
@@ -210,7 +197,14 @@ func (f *formatter) format(x *Big, format format, e byte) {
 		}
 		orig := len(b)
 		b = roundString(b, x.Context.RoundingMode, !neg, f.prec)
-		exp = int(x.exp) + orig - len(b)
+		// The exponent of the last digit depends on the number of digits
+		// requested. A carry from 999 to 1000 adds a digit on the left.
+		exp = int(x.exp) + orig - f.prec
+		if len(b) > f.prec && !f.fixed {
+			// Keep the requested number of significant digits.
+			b = b[:f.prec]
+			exp++
+		}
 	} else if f.prec < 0 {
 		f.prec = -f.prec
 		exp = -f.prec
@@ -283,12 +277,7 @@ func (f *formatter) formatPlain(b []byte, exp int) {
 	default:
 		f.WriteString(zeroRadix)
 		io.CopyN(f, zeroReader{}, -int64(radix))
-
-		end := len(b)
-		if f.prec < end {
-			end = f.prec
-		}
-		f.Write(b[:end])
+		f.Write(b)
 	}
 }
 

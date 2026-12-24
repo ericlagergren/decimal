@@ -62,11 +62,61 @@ class PythonTables(unittest.TestCase):
                 self.assertTrue(ctx.flags[decimal.Underflow])
                 self.assertEqual(ctx.flags[decimal.Clamped], D(small).is_zero())
 
+    def test_directed_power_underflow(self):
+        D = decimal.Decimal
+        with decimal.localcontext() as ctx, patch.dict(os.environ, {"DECIMAL_DIRECTED_REFERENCE": "1"}):
+            ctx.prec, ctx.Emax, ctx.Emin = 3, decimal.MAX_EMAX, decimal.MIN_EMIN
+            ctx.clear_traps()
+            # Powers of ten have a known exact order, far below Etiny.
+            even = D(2 * ctx.Etiny())
+            odd = D(2 * ctx.Etiny() - 1)
+            for mode, base, exponent, digit in (
+                (decimal.ROUND_UP, 10, even, 1),
+                (decimal.ROUND_UP, -10, odd, 1),
+                (decimal.ROUND_CEILING, 10, even, 1),
+                (decimal.ROUND_CEILING, -10, odd, 0),
+                (decimal.ROUND_FLOOR, -10, odd, 1),
+                (decimal.ROUND_FLOOR, 10, even, 0),
+                (decimal.ROUND_DOWN, 10, even, 0),
+            ):
+                ctx.rounding = mode
+                ctx.clear_flags()
+                value = tables.power_reference(D(base), exponent)
+                self.assertEqual(value.as_tuple(), (int(base < 0), (digit,), ctx.Etiny()))
+                flags = {decimal.Inexact, decimal.Rounded, decimal.Subnormal, decimal.Underflow}
+                if digit == 0:
+                    flags.add(decimal.Clamped)
+                self.assertEqual({f for f in ctx.flags if ctx.flags[f]}, flags)
+
+            ctx.rounding = decimal.ROUND_UP
+            ctx.clear_flags()
+            self.assertEqual(tables.power_reference(D("-0"), D(3)).as_tuple(), D("-0").as_tuple())
+            self.assertEqual(tables.power_reference(D(2), D(3)), D(8))
+            self.assertFalse(any(ctx.flags.values()))
+
+    def test_directed_integer_power(self):
+        D = decimal.Decimal
+        with decimal.localcontext() as ctx, patch.dict(os.environ, {"DECIMAL_DIRECTED_REFERENCE": "1"}):
+            ctx.prec = 1
+            # The exact coefficient begins with 900006. An intermediate
+            # approximation can lose the nonzero digits after the 9.
+            for mode in (decimal.ROUND_UP, decimal.ROUND_CEILING, decimal.ROUND_FLOOR, decimal.ROUND_DOWN):
+                ctx.rounding = mode
+                want = +D(35 ** 33)
+                ctx.clear_flags()
+                got = tables.power_reference(D(35), D(33))
+                self.assertEqual(got.as_tuple(), want.as_tuple())
+                self.assertEqual({f for f in ctx.flags if ctx.flags[f]}, {decimal.Rounded, decimal.Inexact})
+
     def test_native_default(self):
         with decimal.localcontext() as ctx, patch.dict(os.environ, {"DECIMAL_DIRECTED_REFERENCE": ""}):
             ctx.prec = 3
             ctx.rounding = decimal.ROUND_DOWN
             self.assertEqual(tables.transcendental(decimal.Decimal(1).exp), decimal.Decimal("2.72"))
+            ctx.prec = 1
+            ctx.rounding = decimal.ROUND_UP
+            x, y = decimal.Decimal(35), decimal.Decimal(33)
+            self.assertEqual(tables.power_reference(x, y), ctx.power(x, y))
 
     def test_mode_coverage_and_replay(self):
         cwd = Path.cwd()

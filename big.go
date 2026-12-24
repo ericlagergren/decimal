@@ -11,6 +11,7 @@ import (
 	"math/bits"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -47,13 +48,12 @@ type Big struct {
 	// Context is the decimal's unique contextual object.
 	Context Context
 
-	// unscaled is only used if the decimal is too large to fit
-	// in compact.
+	// unscaled holds the coefficient or NaN diagnostic when compact
+	// is the reserved value c.Inflated.
 	unscaled big.Int
 
-	// compact is use if the value fits into an uint64. The scale
-	// does not affect whether this field is used. If a decimal
-	// has 20 or fewer digits, this field will be used.
+	// compact holds coefficients or diagnostics below MaxUint64.
+	// The scale does not affect whether this field is used.
 	compact uint64
 
 	// exp is the negated scale, meaning
@@ -133,7 +133,7 @@ func (f form) String() string {
 	}
 }
 
-// Payload is a NaN value's payload.
+// Payload represents a NaN diagnostic that fits in a uint64.
 type Payload uint64
 
 //go:generate stringer -type Payload -linecomment
@@ -206,10 +206,21 @@ func (z *Big) Canonical(x *Big) *Big {
 // GDA specification. The argument y may be nil. It reports
 // whether either condition is a NaN.
 func (z *Big) CheckNaNs(x, y *Big) bool {
-	return z.invalidContext(z.Context) || z.checkNaNs(x, y, 0)
+	return z.Context.CheckNaNs(z, x, y)
 }
 
-func (z *Big) checkNaNs(x, y *Big, _ Payload) bool {
+// CheckNaNs reports whether c is invalid or either operand is NaN.
+// It sets z to the resulting quiet NaN and records any conditions.
+// The second operand may be nil. In Go mode a NaN raises ErrNaN.
+func (c Context) CheckNaNs(z, x, y *Big) bool {
+	if x == nil {
+		c.invalidOperand(z)
+		return true
+	}
+	return z.invalidContext(c) || c.checkNaNs(z, x, y)
+}
+
+func (c Context) checkNaNs(z, x, y *Big) bool {
 	// Prefer the first signaling NaN, then the first quiet NaN.
 	n := x
 	if !x.IsNaN(-1) && y != nil && (y.IsNaN(-1) || !x.IsNaN(0)) {
@@ -222,7 +233,25 @@ func (z *Big) checkNaNs(x, y *Big, _ Payload) bool {
 	if n.IsNaN(-1) {
 		cond = InvalidOperation
 	}
-	z.setNaN(cond, qnan|n.form&signbit, n.Payload())
+	// Keep just the low diagnostic digits that fit the operation
+	// context. Avoid constructing powers larger than the input.
+	p := n.compact
+	digits := c.payloadDigits()
+	if n.isInflated() {
+		if c.OperatingMode != Go && digits < arith.BigLength(&n.unscaled) {
+			z.unscaled.Rem(&n.unscaled, arith.BigPow10(uint64(digits)))
+			if z.unscaled.IsUint64() {
+				p = z.unscaled.Uint64()
+			}
+		} else {
+			z.unscaled.Set(&n.unscaled)
+		}
+	} else if c.OperatingMode != Go && p != 0 {
+		if limit, ok := arith.Pow10(uint64(digits)); ok {
+			p %= limit
+		}
+	}
+	c.OperatingMode.setNaNValue(z, cond, qnan|n.form&signbit, Payload(p))
 	return true
 }
 
@@ -317,6 +346,11 @@ func (z *Big) Add(x, y *Big) *Big {
 //    +Infinity
 //
 func (x *Big) Class() string {
+	return x.Context.Class(x)
+}
+
+// Class is like Big.Class but uses c's minimum exponent.
+func (c Context) Class(x *Big) string {
 	if x.IsNaN(0) {
 		if x.IsNaN(+1) {
 			return "NaN"
@@ -330,7 +364,7 @@ func (x *Big) Class() string {
 		if x.isZero() {
 			return "-Zero"
 		}
-		if x.IsSubnormal() {
+		if c.IsSubnormal(x) {
 			return "-Subnormal"
 		}
 		return "-Normal"
@@ -341,7 +375,7 @@ func (x *Big) Class() string {
 	if x.isZero() {
 		return "+Zero"
 	}
-	if x.IsSubnormal() {
+	if c.IsSubnormal(x) {
 		return "+Subnormal"
 	}
 	return "+Normal"
@@ -545,6 +579,9 @@ func (x *Big) CmpTotalAbs(y *Big) int {
 			}
 			return -1
 		}
+		if x.isInflated() && y.isInflated() {
+			return x.unscaled.Cmp(&y.unscaled)
+		}
 		return arith.Cmp(x.compact, y.compact)
 	}
 	if y.IsNaN(0) {
@@ -583,7 +620,7 @@ func (z *Big) copyAbs(x *Big) *Big {
 		z.precision = x.Precision()
 		z.exp = x.exp
 		z.compact = x.compact
-		if x.IsFinite() && x.isInflated() {
+		if x.isInflated() && !x.IsInf(0) {
 			z.unscaled.Set(&x.unscaled)
 		}
 	}
@@ -767,7 +804,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	var (
 		hash    = s.Flag('#')
 		dash    = s.Flag('-')
-		lpZero  = s.Flag('0')
+		lpZero  = s.Flag('0') && !dash && x.IsFinite()
 		lpSpace = width != noWidth && !dash && !lpZero
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
@@ -816,18 +853,21 @@ func (x *Big) Format(s fmt.State, c rune) {
 	case 'e', 'E':
 		f.format(x, sci, byte(c))
 	case 'f', 'F':
-		if !hasPrec {
-			prec = 0
-		} else {
+		if hasPrec && x.IsFinite() {
 			// %f's precision means "number of digits after the radix"
-			if x.exp > 0 {
-				f.prec += (x.exp + x.Precision())
+			f.fixed = true
+			if x.isZero() {
+				f.prec = -prec // regardless of x's exponent
+			} else if adj := x.exp + x.Precision(); adj > -prec {
+				f.prec = prec + adj
+			} else if x.Context.RoundingMode.needsInc(0, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
+				// Every significant digit is discarded, so the last
+				// retained digit is an implicit zero that rounds up.
+				f.writeSign(x.Signbit())
+				f.formatPlain([]byte{'1'}, -prec)
+				break
 			} else {
-				if adj := x.exp + x.Precision(); adj > -f.prec {
-					f.prec += adj
-				} else {
-					f.prec = -f.prec
-				}
+				f.prec = -prec
 			}
 		}
 
@@ -875,12 +915,22 @@ func (x *Big) Format(s fmt.State, c rune) {
 		return
 	}
 
+	var formatted string
+	if tmpbuf {
+		formatted = f.w.(*strings.Builder).String()
+	}
+
 	// Need padding out to width.
 	if f.n < int64(width) {
 		switch pad := int64(width) - f.n; {
 		case dash:
 			io.CopyN(s, spaceReader{}, pad)
 		case lpZero:
+			// Like the fmt package, put the zeros after the sign.
+			if formatted != "" && strings.IndexByte("+- ", formatted[0]) >= 0 {
+				io.WriteString(s, formatted[:1])
+				formatted = formatted[1:]
+			}
 			io.CopyN(s, zeroReader{}, pad)
 		case lpSpace:
 			io.CopyN(s, spaceReader{}, pad)
@@ -888,8 +938,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	}
 
 	if tmpbuf {
-		// fmt's internal state type implements stringWriter I think.
-		io.WriteString(s, f.w.(*strings.Builder).String())
+		io.WriteString(s, formatted)
 	}
 }
 
@@ -1018,12 +1067,22 @@ func (x *Big) IsFinite() bool {
 
 // IsNormal reports whether x is normal.
 func (x *Big) IsNormal() bool {
-	return x.IsFinite() && !x.isZero() && x.adjusted() >= x.Context.emin()
+	return x.Context.IsNormal(x)
+}
+
+// IsNormal is like Big.IsNormal but uses c's minimum exponent.
+func (c Context) IsNormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() >= c.emin()
 }
 
 // IsSubnormal reports whether x is subnormal.
 func (x *Big) IsSubnormal() bool {
-	return x.IsFinite() && !x.isZero() && x.adjusted() < x.Context.emin()
+	return x.Context.IsSubnormal(x)
+}
+
+// IsSubnormal is like Big.IsSubnormal but uses c's minimum exponent.
+func (c Context) IsSubnormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() < c.emin()
 }
 
 // IsInf reports whether x is an infinity according to sign.
@@ -1195,14 +1254,33 @@ func New(value int64, scale int) *Big {
 	return new(Big).SetMantScale(value, scale)
 }
 
-// Payload returns the payload of x, provided x is a NaN value.
-//
-// If x is not a NaN value, the result is undefined.
+// Payload returns the NaN diagnostic of x if it fits in a uint64.
+// It returns zero for non-NaNs, absent diagnostics and diagnostics too
+// large for a uint64. Use PayloadDigits to retrieve all the digits.
 func (x *Big) Payload() Payload {
-	if !x.IsNaN(0) {
+	if !x.IsNaN(0) || (x.isInflated() && !x.unscaled.IsUint64()) {
 		return 0
 	}
 	return Payload(x.compact)
+}
+
+// PayloadDigits returns the diagnostic digits of a NaN without leading
+// zeros. It returns the empty string for non-NaNs or an absent or zero
+// diagnostic. It is independent of the operating mode and precision.
+func (x *Big) PayloadDigits() string {
+	if !x.IsNaN(0) || x.compact == 0 {
+		return ""
+	}
+	if x.isInflated() {
+		return x.unscaled.String()
+	}
+	return strconv.FormatUint(x.compact, 10)
+}
+
+// Plus sets z to the arithmetic unary plus of x and returns z.
+// See Context.Plus for the treatment of signed zeros and NaNs.
+func (z *Big) Plus(x *Big) *Big {
+	return z.Context.Plus(z, x)
 }
 
 // Precision returns the number of digits in the unscaled form of
@@ -1334,9 +1412,15 @@ func (z *Big) Round(n int) *Big {
 	return ctx.Round(z)
 }
 
-// RoundToInt rounds z down to an integral value.
+// RoundToInt rounds z to an integral value using its context's rounding mode.
+// It reports discarded digits via Rounded and Inexact.
 func (z *Big) RoundToInt() *Big {
 	return z.Context.RoundToInt(z)
+}
+
+// RoundToIntegralValue is like RoundToInt without raising Inexact or Rounded.
+func (z *Big) RoundToIntegralValue() *Big {
+	return z.Context.RoundToIntegralValue(z)
 }
 
 // SameQuantum reports whether x and y have the same exponent
@@ -1599,10 +1683,24 @@ func (z *Big) SetMantScale(value int64, scale int) *Big {
 // setNaN is an internal NaN-setting method that panics when the
 // OperatingMode is Go.
 func (z *Big) setNaN(c Condition, f form, p Payload) *Big {
+	return z.Context.OperatingMode.setNaN(z, c, f, p)
+}
+
+func (mode OperatingMode) setNaN(z *Big, c Condition, f form, code Payload) *Big {
+	// Invalid operations generate a bare NaN in GDA mode. Never
+	// infer the origin of a payload from its digits: NaN20 is valid
+	// input even though 20 is also the code for zero times infinity.
+	if mode == GDA {
+		code = 0
+	}
+	return mode.setNaNValue(z, c, f, code)
+}
+
+func (mode OperatingMode) setNaNValue(z *Big, c Condition, f form, p Payload) *Big {
 	z.form = f
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
-	if z.Context.OperatingMode == Go {
+	if mode == Go {
 		panic(ErrNaN{Msg: z.Context.Conditions.String()})
 	}
 	return z
@@ -1664,7 +1762,13 @@ var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|(i
 // SetString will only return (nil, false) if a library error
 // occurs. In general, it safe to ignore the bool result.
 func (z *Big) SetString(s string) (*Big, bool) {
-	if err := z.scan(strings.NewReader(s)); err != nil {
+	switch z.scan(strings.NewReader(s)) {
+	case nil:
+	case io.EOF, io.ErrUnexpectedEOF:
+		// A string is a complete input. Empty and truncated literals
+		// are syntax errors, just like any other malformed literal.
+		z.conversionSyntax()
+	default:
 		return nil, false
 	}
 	return z, true
@@ -1830,7 +1934,11 @@ func (x *Big) validate() {
 				panic(fmt.Sprintf("BigLength (%d) != x.Precision() (%d)", bl, xp))
 			}
 		}
-	case snan, ssnan, qnan, sqnan, pinf, ninf:
+	case snan, ssnan, qnan, sqnan:
+		if x.isInflated() && (x.unscaled.Sign() < 0 || x.unscaled.IsUint64() && x.unscaled.Uint64() != c.Inflated) {
+			panic("invalid inflated NaN diagnostic")
+		}
+	case pinf, ninf:
 		// OK
 	case nan:
 		panic(x.form.String())

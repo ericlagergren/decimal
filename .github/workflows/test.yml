@@ -1,0 +1,67 @@
+name: Test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: stable, go: stable }
+          - { name: oldstable, go: oldstable }
+          - { name: race, go: stable, flags: -race }
+          # Check the invariants of every operand.
+          - { name: ddebug, go: stable, flags: -tags=ddebug }
+          - { name: 32-bit, go: stable, goarch: '386' }
+    env:
+      GOARCH: ${{ matrix.goarch || 'amd64' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false # there are no dependencies
+      - run: go vet ./...
+      - run: go test -short -count=1 ${{ matrix.flags }} ./...
+
+  # Compare against the General Decimal Arithmetic corpus and Python's
+  # decimal module. Neither set of fixtures is kept in the repository.
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DECIMAL_REQUIRE_FIXTURES: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/cache@v5
+        with:
+          path: testdata/dectest/*.decTest
+          key: dectest-${{ hashFiles('testdata/dectest/generate.bash') }}
+        id: dectest
+      - if: steps.dectest.outputs.cache-hit != 'true'
+        run: bash testdata/dectest/generate.bash
+      - run: python3 -B -m unittest discover -s testdata/pytables
+      - name: Generate the Python tables
+        run: bash testdata/pytables/generate.bash
+        env:
+          # Python rounds exp, ln and log10 to nearest in every mode.
+          DECIMAL_DIRECTED_REFERENCE: '1'
+      - run: go test -short -count=1 -v -run '^(TestDecTests|TestPytables)$' .
