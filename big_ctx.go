@@ -1171,7 +1171,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 	coeff(&root, p)
 	tail := false
 	if !q.isZero() {
-		gap := p.adjusted() - q.adjusted()
+		gap := subExp(p.adjusted(), q.adjusted())
 		// For a sufficiently large gap, the positive correction is
 		// smaller than both the guard digit and the last digit of p.
 		// With unlimited precision the analogous test proves that, at
@@ -1740,7 +1740,7 @@ func (c Context) mul(z, x, y *Big) *Big {
 
 	if x.IsFinite() && y.IsFinite() {
 		z.form = finite | sign
-		z.exp = x.exp + y.exp
+		z.exp = addExp(x.exp, y.exp)
 
 		// Multiplication is simple, so inline it.
 		if x.isCompact() {
@@ -2144,7 +2144,7 @@ func (c Context) powInt(z, x, y *Big) *Big {
 	ctx := Context{
 		// Repeated squaring amplifies early rounding errors by up
 		// to the exponent. Keep its digit count plus guard digits.
-		Precision: min(UnlimitedPrecision, c.precision()+y.Precision()-y.Scale()+8),
+		Precision: min(UnlimitedPrecision, addExp(c.precision()+y.Precision()+8, -y.Scale())),
 	}
 
 	if yy, ok := y.Uint64(); ok {
@@ -2370,10 +2370,10 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	}
 	if x.isZero() {
 		// 0 / y
-		return c.fix(z.setZero(sign, x.exp-y.exp))
+		return c.fix(z.setZero(sign, subExp(x.exp, y.exp)))
 	}
 
-	ideal := x.exp - y.exp
+	ideal := subExp(x.exp, y.exp)
 	m, prec := c.RoundingMode, c.precision()
 	if prec == UnlimitedPrecision {
 		m = unnecessary
@@ -2382,7 +2382,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 
 	// Find the quotient's adjusted exponent before rounding. Equal
 	// significands give an exact power of ten, not an extra digit.
-	adj := x.adjusted() - y.adjusted()
+	adj := subExp(x.adjusted(), y.adjusted())
 	var xb, yb *big.Int
 	if x.isCompact() && y.isCompact() {
 		if cmpNorm(y.compact, y.Precision(), x.compact, x.Precision()) {
@@ -2398,6 +2398,12 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		if cmpNormBig(&z.unscaled, yb, y.Precision(), xb, x.Precision()) {
 			adj--
 		}
+	}
+
+	if ideal >= cst.MaxScaleInf {
+		// Overflow regardless of the coefficients. The exponents may
+		// have saturated, so the arithmetic below does not apply.
+		return c.fix(z.setTriple(1, sign, cst.MaxScaleInf))
 	}
 
 	// Avoid constructing a huge denominator for values below half
@@ -2766,7 +2772,7 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 	m := c.RoundingMode
 	zp := c.precision()
 
-	if x.adjusted()-y.adjusted() > zp {
+	if subExp(x.adjusted(), y.adjusted()) > zp {
 		if z0 != nil {
 			c.OperatingMode.setNaN(z0, DivisionImpossible, qnan, quorem_)
 		}

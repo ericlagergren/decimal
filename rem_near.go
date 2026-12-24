@@ -15,7 +15,7 @@ func (c Context) RemNear(z, x, y *Big) *Big {
 	if z.invalidContext(c) {
 		return z
 	}
-	if x.adjusted()-y.adjusted() > c.precision() {
+	if subExp(x.adjusted(), y.adjusted()) > c.precision() {
 		return c.OperatingMode.setNaN(z, DivisionImpossible, qnan, quorem_)
 	}
 
