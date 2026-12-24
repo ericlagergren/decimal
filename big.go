@@ -1477,7 +1477,7 @@ func (z *Big) Scan(state fmt.ScanState, verb rune) error {
 		return io.EOF
 	}
 	var v Big
-	if err := v.UnmarshalText(token); err != nil {
+	if err := v.parse(token); err != nil {
 		return err
 	}
 	if v.Context.Conditions&ConversionSyntax != 0 {
@@ -1890,28 +1890,41 @@ func (z *Big) UnmarshalJSON(data []byte) error {
 		return ConversionSyntax
 	}
 
-	// Parse into a fresh value so a preexisting ConversionSyntax flag
-	// cannot be mistaken for a failure on this input.
+	return z.UnmarshalText(data)
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler. It accepts the same
+// numbers as SetString. If the text is not a number, or one whose exponent is
+// out of range, UnmarshalText returns the Condition without changing z or its
+// context.
+func (z *Big) UnmarshalText(data []byte) error {
+	// Parse into a fresh value so that flags already set on z cannot be
+	// mistaken for a failure on this input.
 	var v Big
-	switch err := v.UnmarshalText(data); err {
-	case nil:
-	case io.EOF, io.ErrUnexpectedEOF:
-		// The string is complete, but it is not a number. An EOF would
-		// suggest that the JSON itself is cut short.
-		return ConversionSyntax
-	default:
+	if err := v.parse(data); err != nil {
 		return err
 	}
 	if v.Context.Conditions != 0 {
 		return v.Context.Conditions
 	}
-	z.Copy(&v)
+	// Nothing else refers to v's digits.
+	v.Context = z.Context
+	*z = v
 	return nil
 }
 
-// UnmarshalText implements encoding.TextUnmarshaler.
-func (z *Big) UnmarshalText(data []byte) error {
-	return z.scan(&byteScanner{b: data})
+// parse sets z to the number in data. Its syntax and range are reported in
+// z's conditions, as by SetString.
+func (z *Big) parse(data []byte) error {
+	switch err := z.scan(&byteScanner{b: data}); err {
+	case io.EOF, io.ErrUnexpectedEOF:
+		// The data is a complete input. Empty and truncated literals are
+		// syntax errors, just like any other malformed literal.
+		z.conversionSyntax()
+		return nil
+	default:
+		return err
+	}
 }
 
 // validate ensures x's internal state is correct. There's no need for it to
