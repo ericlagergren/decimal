@@ -10,11 +10,12 @@ func _() {
 	var x [1]struct{}
 	_ = x[GDA-0]
 	_ = x[Go-1]
+	_ = x[GDAWithDiagnostics-2]
 }
 
-const _OperatingMode_name = "GDAGo"
+const _OperatingMode_name = "GDAGoGDAWithDiagnostics"
 
-var _OperatingMode_index = [...]uint8{0, 3, 5}
+var _OperatingMode_index = [...]uint8{0, 3, 5, 23}
 
 func (i OperatingMode) String() string {
 	if i >= OperatingMode(len(_OperatingMode_index)-1) {

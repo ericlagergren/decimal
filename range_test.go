@@ -13,6 +13,7 @@ func TestOverflowRounding(t *testing.T) {
 		{ToNearestTowardZero, "Infinity", "-Infinity"},
 		{AwayFromZero, "Infinity", "-Infinity"},
 		{ToZero, "999", "-999"},
+		{Round05Up, "999", "-999"},
 		{ToPositiveInf, "Infinity", "-999"},
 		{ToNegativeInf, "999", "-Infinity"},
 	} {
@@ -56,6 +57,8 @@ func TestSubnormalRounding(t *testing.T) {
 		{ToNegativeInf, "-1E-10000", "-0.0001", tiny},
 		{ToPositiveInf, "-1E-10000", "-0.0000", tiny | Clamped},
 		{ToZero, "0.00009", "0.0000", tiny | Clamped},
+		{Round05Up, "-1E-10000", "-0.0001", tiny},
+		{Round05Up, "0.00059", "0.0006", tiny},
 		{AwayFromZero, "1E-10000", "0.0001", tiny},
 		{ToNearestEven, "0.00995", "0.0100", tiny},
 		{ToNearestEven, "0.000250001", "0.0003", tiny},

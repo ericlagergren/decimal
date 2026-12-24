@@ -15,12 +15,13 @@ func _() {
 	_ = x[ToNegativeInf-4]
 	_ = x[ToPositiveInf-5]
 	_ = x[ToNearestTowardZero-6]
-	_ = x[unnecessary-7]
+	_ = x[Round05Up-7]
+	_ = x[unnecessary-8]
 }
 
-const _RoundingMode_name = "ToNearestEvenToNearestAwayToZeroAwayFromZeroToNegativeInfToPositiveInfToNearestTowardZerounnecessary"
+const _RoundingMode_name = "ToNearestEvenToNearestAwayToZeroAwayFromZeroToNegativeInfToPositiveInfToNearestTowardZeroRound05Upunnecessary"
 
-var _RoundingMode_index = [...]uint8{0, 13, 26, 32, 44, 57, 70, 89, 100}
+var _RoundingMode_index = [...]uint8{0, 13, 26, 32, 44, 57, 70, 89, 98, 109}
 
 func (i RoundingMode) String() string {
 	if i >= RoundingMode(len(_RoundingMode_index)-1) {
