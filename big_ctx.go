@@ -470,7 +470,7 @@ func (c Context) Atan(z, x *Big) *Big {
 	return c.angleApprox(z, func(ctx Context, v *Big) { ctx.atan(v, x) })
 }
 
-// angleApprox sets z to the correctly rounded value of an irrational angle.
+// angleApprox sets z to the correctly rounded value of an irrational number.
 // f evaluates it in a context without exponent limits.
 func (c Context) angleApprox(z *Big, f func(ctx Context, v *Big)) *Big {
 	if c.precision() == UnlimitedPrecision {
@@ -846,8 +846,30 @@ func (c Context) Ceil(z, x *Big) *Big {
 	return z
 }
 
-// E sets z to the mathematical constant e and returns z.
+// E sets z to e rounded to the context's precision, in every operating
+// mode, and returns z. An exact result is impossible, so an unlimited
+// precision signals InsufficientStorage.
 func (c Context) E(z *Big) *Big {
+	return c.constant(z, func(ctx Context, v *Big) { ctx.e(v) })
+}
+
+// constant sets z to the correctly rounded value of an irrational constant.
+func (c Context) constant(z *Big, f func(ctx Context, v *Big)) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	if c.precision() > MaxPrecision-constGuard {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
+	return c.angleApprox(z, f)
+}
+
+// constGuard bounds the extra digits used to evaluate a constant.
+const constGuard = 32
+
+// e approximates e. The context must round to nearest without exponent
+// limits. The sum could not converge with lossless or upward rounding.
+func (c Context) e(z *Big) *Big {
 	if c.Precision <= constPrec {
 		return c.Set(z, _E.get())
 	}
@@ -859,11 +881,7 @@ func (c Context) E(z *Big) *Big {
 		prev = new(Big)
 	)
 
-	ctx := c
-	ctx.Precision += 5
-	// With upward rounding, even a vanishing positive term would
-	// advance the sum by one ulp and prevent convergence.
-	ctx.RoundingMode = ToNearestEven
+	ctx := Context{Precision: c.Precision + 5}
 	for i := uint64(2); sum.Cmp(prev) != 0; i++ {
 		// Use term as our intermediate storage for our
 		// factorial. SetUint64 should be marginally faster than
@@ -996,7 +1014,7 @@ func (c Context) exp(z, x *Big) *Big {
 	if x.IsInt() {
 		if v, ok := x.Uint64(); ok && v == 1 {
 			// e ** 1 = e. Keep guard digits for the final rounding.
-			return (Context{Precision: c.Precision + 8}).E(z)
+			return (Context{Precision: c.Precision + 8}).e(z)
 		}
 	}
 
@@ -2029,9 +2047,11 @@ func (c Context) pi(z *Big) *Big {
 	return c.piChudnovskyBrothers(z)
 }
 
-// Pi sets z to the mathematical constant pi and returns z.
+// Pi sets z to pi rounded to the context's precision, in every operating
+// mode, and returns z. An exact result is impossible, so an unlimited
+// precision signals InsufficientStorage.
 func (c Context) Pi(z *Big) *Big {
-	return c.pi(z)
+	return c.constant(z, func(ctx Context, v *Big) { ctx.pi(v) })
 }
 
 func (c Context) getPiA() func(n uint64) *Big {
