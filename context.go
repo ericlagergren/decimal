@@ -23,12 +23,17 @@ const (
 // A method called on c uses c for that operation and records conditions
 // on the destination Big. It does not replace the destination's context.
 type Context struct {
-	// MaxScale overrides the MaxScale constant so long as it's
-	// in the range (0, MaxScale].
+	// MaxScale is the largest adjusted exponent of a result, called Emax
+	// in the GDA specification. A larger result overflows. It overrides
+	// the MaxScale constant so long as it's in the range (0, MaxScale].
+	//
+	// It does not limit the number of digits after the radix. Use Quantize
+	// to round to a fixed number of them.
 	MaxScale int
 
-	// MinScale overrides the MaxScale constant so long as it's
-	// in the range [MinScale, 0).
+	// MinScale is the smallest adjusted exponent of a normal result,
+	// called Emin in the GDA specification. It overrides the MinScale
+	// constant so long as it's in the range [MinScale, 0).
 	MinScale int
 
 	// Precision is the Context's precision; that is, the maximum
