@@ -23,6 +23,10 @@ func (c Context) RemNear(z, x, y *Big) *Big {
 	// nearest quotient has been selected. z may alias either input.
 	var q, r Big
 	c.quorem(&q, &r, x, y)
+	if !q.IsFinite() {
+		// The operands are finite, so there was not enough storage.
+		return c.OperatingMode.setNaN(z, q.Context.Conditions, qnan, 0)
+	}
 	q.exp = 0
 	r.exp = min(x.exp, y.exp)
 	if q.Precision() > c.precision() {

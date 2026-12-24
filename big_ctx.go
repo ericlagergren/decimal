@@ -81,6 +81,9 @@ func (c Context) add(z, x *Big, xform form, y *Big, yform form) form {
 	if sign, ok := c.tryTinyAdd(z, hi, hisign, lo, losign); ok {
 		return sign
 	}
+	if !hi.isZero() && c.excessPadding(uint64(hi.exp)-uint64(lo.exp), x, y) {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0).form
+	}
 
 	var sign form
 	if hi.isCompact() {
@@ -141,6 +144,10 @@ func (c Context) tryTinyAdd(z *Big, X *Big, Xsign form, Y *Big, Ysign form) (for
 
 	if Y.adjusted() >= exp {
 		return 0, false
+	}
+
+	if c.excessPadding(uint64(X.exp)-uint64(exp), X, Y) {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0).form, true
 	}
 
 	var tiny uint64
@@ -2557,6 +2564,9 @@ func (c Context) Quantize(z *Big, n int) *Big {
 	if z.Precision()+shift > c.precision() {
 		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantprec)
 	}
+	if shift > 0 && c.excessPadding(uint64(shift), z, z) {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+	}
 
 	z.exp = n
 	if shift > 0 {
@@ -3050,6 +3060,19 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 		}
 		if z0 != nil {
 			z0.setZero(sign, 0)
+		}
+		return z0, z1
+	}
+
+	pad := uint64(x.exp) - uint64(y.exp)
+	if x.exp < y.exp {
+		pad = -pad
+	}
+	if c.excessPadding(pad, x, y) {
+		for _, z := range []*Big{z0, z1} {
+			if z != nil {
+				c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+			}
 		}
 		return z0, z1
 	}
