@@ -1,60 +1,74 @@
 package arith
 
 import (
-	"fmt"
 	"math/big"
+	"math/bits"
+	"os"
 	"sync"
 	"testing"
-
-	"github.com/ericlagergren/decimal/internal/c"
 )
 
 func TestBigTen(t *testing.T) {
-	if testing.Short() {
-		// This seems to be causing issues on Travis CI and I can't figure out
-		// why, so just test it locally for now.
-		t.Skip("skipping testing BigPow10 in short mode")
-	}
-
-	const N = 15
-	errc := make(chan error)
-	workc := make(chan struct{}, N)
-	for i := 0; i < N; i++ {
-		workc <- struct{}{}
-	}
-
+	// Keep concurrent readers active while the power table grows. Report
+	// failures directly so a blocked sender cannot stall the worker pool.
+	jobs := make(chan uint64)
 	var wg sync.WaitGroup
-	for i := uint64(0); i < BigPowTabLen+10; i++ {
-		<-workc
+	for i := 0; i < 15; i++ {
 		wg.Add(1)
-		go func(i uint64) {
-			comp := BigPow10(i)
-			n := new(big.Int).SetUint64(i)
-			act := n.Exp(c.TenInt, n, nil)
-			if act.Cmp(comp) != 0 {
-				cs, as := comp.String(), act.String()
-				errc <- fmt.Errorf(`%d:
-got   : (%d) %s
-wanted: (%d) %s
-`, i, len(cs), cs, len(as), as)
+		go func() {
+			defer wg.Done()
+			for n := range jobs {
+				got := BigPow10(n)
+				want := new(big.Int).Exp(big.NewInt(10), new(big.Int).SetUint64(n), nil)
+				if got.Cmp(want) != 0 {
+					t.Errorf("BigPow10(%d) differs from big.Int.Exp", n)
+				}
 			}
-			wg.Done()
-			workc <- struct{}{}
-		}(i)
+		}()
 	}
 
-	donec := make(chan struct{})
-	go func() {
-		wg.Wait()
-		donec <- struct{}{}
-	}()
+	// Cover the dense table, part of the direct-mapped cache with several
+	// exponents per slot, and the first uncached powers by default.
+	limit := uint64(8192)
+	if !testing.Short() && os.Getenv("DECIMAL_EXHAUSTIVE") == "1" {
+		limit = bigPowCacheMax
+	}
+	for n := uint64(0); n < limit; n++ {
+		jobs <- n
+	}
+	for n := uint64(bigPowCacheMax - 10); n < bigPowCacheMax+10; n++ {
+		jobs <- n
+	}
+	close(jobs)
+	wg.Wait()
+}
 
-	for {
-		select {
-		case err := <-errc:
-			t.Fatal(err.Error())
-		case <-donec:
-			return
+func TestBigPow10Retention(t *testing.T) {
+	// One large exponent must not fill in every smaller power, and
+	// repeated requests for it must not repeat the work.
+	x := BigPow10(bigPowCacheMax - 1)
+	if BigPow10(bigPowCacheMax-1) != x {
+		t.Error("a repeated power was not cached")
+	}
+	for n := uint64(BigPowTabLen); n < bigPowCacheMax; n += 997 {
+		BigPow10(n)
+	}
+
+	const word = bits.UintSize / 8
+	var size int
+	tab := loadBigTable()
+	if len(tab) > BigPowTabLen {
+		t.Errorf("dense table has %d entries, limit is %d", len(tab), BigPowTabLen)
+	}
+	for _, x := range tab {
+		size += len(x.Bits()) * word
+	}
+	for i := range bigPowCache {
+		if p, ok := bigPowCache[i].Load().(*bigPower); ok {
+			size += len(p.x.Bits()) * word
 		}
+	}
+	if limit := 8 << 20; size > limit {
+		t.Errorf("caches retain %d bytes, limit is %d", size, limit)
 	}
 }

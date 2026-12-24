@@ -8,10 +8,12 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"math/bits"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
@@ -46,13 +48,12 @@ type Big struct {
 	// Context is the decimal's unique contextual object.
 	Context Context
 
-	// unscaled is only used if the decimal is too large to fit
-	// in compact.
+	// unscaled holds the coefficient or NaN diagnostic when compact
+	// is the reserved value c.Inflated.
 	unscaled big.Int
 
-	// compact is use if the value fits into an uint64. The scale
-	// does not affect whether this field is used. If a decimal
-	// has 20 or fewer digits, this field will be used.
+	// compact holds coefficients or diagnostics below MaxUint64.
+	// The scale does not affect whether this field is used.
 	compact uint64
 
 	// exp is the negated scale, meaning
@@ -132,7 +133,7 @@ func (f form) String() string {
 	}
 }
 
-// Payload is a NaN value's payload.
+// Payload represents a NaN diagnostic that fits in a uint64.
 type Payload uint64
 
 //go:generate stringer -type Payload -linecomment
@@ -205,34 +206,52 @@ func (z *Big) Canonical(x *Big) *Big {
 // GDA specification. The argument y may be nil. It reports
 // whether either condition is a NaN.
 func (z *Big) CheckNaNs(x, y *Big) bool {
-	return z.invalidContext(z.Context) || z.checkNaNs(x, y, 0)
+	return z.Context.CheckNaNs(z, x, y)
 }
 
-func (z *Big) checkNaNs(x, y *Big, op Payload) bool {
-	var yform form
-	if y != nil {
-		yform = y.form
+// CheckNaNs reports whether c is invalid or either operand is NaN.
+// It sets z to the resulting quiet NaN and records any conditions.
+// The second operand may be nil. In Go mode a NaN raises ErrNaN.
+func (c Context) CheckNaNs(z, x, y *Big) bool {
+	if x == nil {
+		c.invalidOperand(z)
+		return true
 	}
-	f := (x.form | yform) & nan
-	if f == 0 {
+	return z.invalidContext(c) || c.checkNaNs(z, x, y)
+}
+
+func (c Context) checkNaNs(z, x, y *Big) bool {
+	// Prefer the first signaling NaN, then the first quiet NaN.
+	n := x
+	if !x.IsNaN(-1) && y != nil && (y.IsNaN(-1) || !x.IsNaN(0)) {
+		n = y
+	}
+	if !n.IsNaN(0) {
 		return false
 	}
-
-	form := qnan
 	var cond Condition
-	if f&snan != 0 {
+	if n.IsNaN(-1) {
 		cond = InvalidOperation
-		if x.form&snan != 0 {
-			form |= (x.form & signbit)
-		} else {
-			form |= (y.form & signbit)
-		}
-	} else if x.form&nan != 0 {
-		form |= (x.form & signbit)
-	} else {
-		form |= (y.form & signbit)
 	}
-	z.setNaN(cond, form, op)
+	// Keep just the low diagnostic digits that fit the operation
+	// context. Avoid constructing powers larger than the input.
+	p := n.compact
+	digits := c.payloadDigits()
+	if n.isInflated() {
+		if c.OperatingMode != Go && digits < arith.BigLength(&n.unscaled) {
+			z.unscaled.Rem(&n.unscaled, arith.BigPow10(uint64(digits)))
+			if z.unscaled.IsUint64() {
+				p = z.unscaled.Uint64()
+			}
+		} else {
+			z.unscaled.Set(&n.unscaled)
+		}
+	} else if c.OperatingMode != Go && p != 0 {
+		if limit, ok := arith.Pow10(uint64(digits)); ok {
+			p %= limit
+		}
+	}
+	c.OperatingMode.setNaNValue(z, cond, qnan|n.form&signbit, Payload(p))
 	return true
 }
 
@@ -327,6 +346,11 @@ func (z *Big) Add(x, y *Big) *Big {
 //    +Infinity
 //
 func (x *Big) Class() string {
+	return x.Context.Class(x)
+}
+
+// Class is like Big.Class but uses c's minimum exponent.
+func (c Context) Class(x *Big) string {
 	if x.IsNaN(0) {
 		if x.IsNaN(+1) {
 			return "NaN"
@@ -340,7 +364,7 @@ func (x *Big) Class() string {
 		if x.isZero() {
 			return "-Zero"
 		}
-		if x.IsSubnormal() {
+		if c.IsSubnormal(x) {
 			return "-Subnormal"
 		}
 		return "-Normal"
@@ -351,7 +375,7 @@ func (x *Big) Class() string {
 	if x.isZero() {
 		return "+Zero"
 	}
-	if x.IsSubnormal() {
+	if c.IsSubnormal(x) {
 		return "+Subnormal"
 	}
 	return "+Normal"
@@ -392,58 +416,6 @@ func (x *Big) CmpAbs(y *Big) int {
 		y.validate()
 	}
 	return cmp(x, y, true)
-}
-
-func cmpInt(x *Big, y int64) int {
-	switch {
-	case x.Signbit() && y >= 0:
-		return -1
-	case !x.Signbit() && y < 0:
-		return +1
-	default:
-		return cmpAbsInt(x, y)
-	}
-}
-
-func cmpAbsInt(x *Big, y int64) int {
-	u := uint64(y)
-
-	// Same scales, so compare straight across.
-	if x.exp == 0 {
-		// If the scales are the same and x x is not compact,
-		// then by definition it's larger than y.
-		if !x.isCompact() {
-			return +1
-		}
-		return arith.Cmp(x.compact, u)
-	}
-
-	// Signs are the same and the scales differ. Compare the
-	// lengths of their integral parts; if they differ in length
-	// one number is larger.
-	// E.g.: 1234.01
-	//       1230011
-	xl := x.adjusted()
-	yl := arith.Length(u) - 1
-	if xl != yl {
-		if xl < yl {
-			return -1
-		}
-		return +1
-	}
-
-	// The length of the integral parts match. Rescale x, then
-	// compare straight across.
-	t, ok := scalex(x.compact, x.exp)
-	if !ok {
-		if x.exp > 0 {
-			// Overflow.
-			return +1
-		}
-		// Underflow.
-		return -1
-	}
-	return arith.Cmp(t, u)
 }
 
 // cmp is the implementation for both Cmp and CmpAbs.
@@ -563,10 +535,10 @@ func cmpabs(x, y *Big) int {
 //    -sNaN
 //    -Infinity
 //    -127
-//    -1.00
 //    -1
-//    -0.000
+//    -1.00
 //    -0
+//    -0.000
 //    +0
 //    +1.2300
 //    +1.23
@@ -576,22 +548,18 @@ func cmpabs(x, y *Big) int {
 //    +NaN
 //
 func (x *Big) CmpTotal(y *Big) int {
-	if debug {
-		x.validate()
-		y.validate()
-	}
-	xs := x.ordTotal(false)
-	ys := y.ordTotal(false)
-	if xs != ys {
-		if xs > ys {
-			return +1
+	// The sign distinguishes even signed zeros. For two negatives the
+	// entire order, including exponents and NaN payloads, is reversed.
+	if x.Signbit() {
+		if !y.Signbit() {
+			return -1
 		}
-		return -1
+		return -x.CmpTotalAbs(y)
 	}
-	if xs != 0 {
-		return 0
+	if y.Signbit() {
+		return +1
 	}
-	return x.Cmp(y)
+	return x.CmpTotalAbs(y)
 }
 
 // CmpTotalAbs is like CmpTotal but instead compares the absolute
@@ -601,37 +569,36 @@ func (x *Big) CmpTotalAbs(y *Big) int {
 		x.validate()
 		y.validate()
 	}
-	xs := x.ordTotal(true)
-	ys := y.ordTotal(true)
-	if xs != ys {
-		if xs > ys {
+	if x.IsNaN(0) {
+		if !y.IsNaN(0) {
 			return +1
 		}
+		if x.IsNaN(+1) != y.IsNaN(+1) {
+			if x.IsNaN(+1) {
+				return +1
+			}
+			return -1
+		}
+		if x.isInflated() && y.isInflated() {
+			return x.unscaled.Cmp(&y.unscaled)
+		}
+		return arith.Cmp(x.compact, y.compact)
+	}
+	if y.IsNaN(0) {
 		return -1
 	}
-	if xs != 0 {
-		return 0
+	if r := cmp(x, y, true); r != 0 || !x.IsFinite() {
+		return r
 	}
-	return x.CmpAbs(y)
-}
-
-func (x *Big) ordTotal(abs bool) (r int) {
-	// -2 == -qnan
-	// -1 == -snan
-	//  0 == not nan
-	// +1 == snan
-	// +2 == qnan
-	if x.IsNaN(0) {
-		if x.IsNaN(+1) { // qnan
-			r = +2
-		} else {
-			r = +1
-		}
-		if !abs && x.Signbit() {
-			r = -r
-		}
+	// Equal finite values with different exponents have distinct
+	// representations. Compare directly to avoid subtraction overflow.
+	if x.exp < y.exp {
+		return -1
 	}
-	return r
+	if x.exp > y.exp {
+		return +1
+	}
+	return 0
 }
 
 // Copy sets z to a copy of x and returns z.
@@ -653,7 +620,7 @@ func (z *Big) copyAbs(x *Big) *Big {
 		z.precision = x.Precision()
 		z.exp = x.exp
 		z.compact = x.compact
-		if x.IsFinite() && x.isInflated() {
+		if x.isInflated() && !x.IsInf(0) {
 			z.unscaled.Set(&x.unscaled)
 		}
 	}
@@ -697,9 +664,10 @@ func (z *Big) CopySign(x, y *Big) *Big {
 	return z
 }
 
-// Float64 returns x as a float64 and a bool indicating whether
-// x can fit into a float64 without truncation, overflow, or
-// underflow.
+// Float64 returns the nearest float64 to x and reports whether
+// the conversion was exact. Ties round to even.
+//
+// For example, 0.5 is exact and 0.1 is not.
 //
 // Special values are considered exact; however, special values
 // that occur because the magnitude of x is too large to be
@@ -712,7 +680,10 @@ func (x *Big) Float64() (f float64, ok bool) {
 	if !x.IsFinite() {
 		switch x.form {
 		case pinf, ninf:
-			return math.Inf(int(x.form & signbit)), true
+			if x.Signbit() {
+				return math.Inf(-1), true
+			}
+			return math.Inf(1), true
 		case snan, qnan:
 			return math.NaN(), true
 		case ssnan, sqnan:
@@ -720,33 +691,40 @@ func (x *Big) Float64() (f float64, ok bool) {
 		}
 	}
 
-	const (
-		maxMantissa = 1<<53 + 1 // largest exact mantissa
-	)
-
-	parse := false
-	switch xc := x.compact; {
-	case !x.isCompact():
-		parse = true
+	switch {
 	case x.isZero():
+		f, ok = 0, true
+	// Check magnitude before materializing a power of ten. Values
+	// below 1e-324 round to zero, and 1e309 already overflows.
+	case x.exp > 309-x.Precision():
+		f = math.Inf(1)
+	case x.exp < -323-x.Precision():
 		f = 0
-		ok = true
-	case x.exp == 0:
-		f = float64(xc)
-		ok = xc < maxMantissa || (xc&(xc-1)) == 0
-	case x.exp > 0:
-		f = float64(x.compact) * math.Pow10(x.exp)
-		ok = x.compact < maxMantissa && !math.IsInf(f, 0) && !math.IsNaN(f)
-	case x.exp < 0:
-		f = float64(x.compact) / math.Pow10(-x.exp)
-		ok = x.compact < maxMantissa && !math.IsInf(f, 0) && !math.IsNaN(f)
+	case x.isCompact() && x.exp == 0:
+		f = float64(x.compact)
+		ok = bits.Len64(x.compact)-bits.TrailingZeros64(x.compact) <= 53
+	case x.isCompact() && x.compact <= 1<<53 && x.exp < 0 && x.exp >= -19:
+		// Both operands convert exactly. The quotient is dyadic
+		// precisely when the coefficient cancels every factor of 5.
+		p, _ := arith.Pow10(uint64(-x.exp))
+		f = float64(x.compact) / float64(p)
+		ok = x.compact%(p>>uint(-x.exp)) == 0
 	default:
-		parse = true
-	}
-
-	if parse {
-		f, _ = strconv.ParseFloat(x.String(), 64)
-		ok = !math.IsInf(f, 0) && !math.IsNaN(f)
+		// Round the exact ratio once. Avoid filling the shared power
+		// cache when a long coefficient offsets a large negative exponent.
+		var num, den, power big.Int
+		if x.isCompact() {
+			num.SetUint64(x.compact)
+		} else {
+			num.Set(&x.unscaled)
+		}
+		power.SetUint64(arith.Abs(int64(x.exp)))
+		den.Exp(c.TenInt, &power, nil)
+		if x.exp > 0 {
+			num.Mul(&num, &den)
+			den.SetUint64(1)
+		}
+		f, ok = new(big.Rat).SetFrac(&num, &den).Float64()
 	}
 
 	if x.form&signbit != 0 {
@@ -757,7 +735,7 @@ func (x *Big) Float64() (f float64, ok bool) {
 
 // Float sets z, which may be nil, to x and returns z.
 //
-// The result is undefined if z is a NaN value.
+// The result is undefined if x is a NaN value.
 func (x *Big) Float(z *big.Float) *big.Float {
 	if debug {
 		x.validate()
@@ -771,11 +749,14 @@ func (x *Big) Float(z *big.Float) *big.Float {
 	case finite, finite | signbit:
 		if x.isZero() {
 			z.SetUint64(0)
+			if x.Signbit() {
+				z.Neg(z)
+			}
 		} else {
 			z.SetRat(x.Rat(nil))
 		}
 	case pinf, ninf:
-		z.SetInf(x.form == pinf)
+		z.SetInf(x.Signbit())
 	default: // snan, qnan, ssnan, sqnan:
 		z.SetUint64(0)
 	}
@@ -814,6 +795,8 @@ func (x *Big) Format(s fmt.State, c rune) {
 	prec, hasPrec := s.Precision()
 	if !hasPrec {
 		prec = x.Precision()
+	} else if prec == 0 && c != 'f' && c != 'F' {
+		prec = 1 // like %g in the fmt package
 	}
 	width, hasWidth := s.Width()
 	if !hasWidth {
@@ -823,11 +806,11 @@ func (x *Big) Format(s fmt.State, c rune) {
 	var (
 		hash    = s.Flag('#')
 		dash    = s.Flag('-')
-		lpZero  = s.Flag('0')
+		lpZero  = s.Flag('0') && !dash && x.IsFinite()
 		lpSpace = width != noWidth && !dash && !lpZero
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
-		f       = formatter{prec: prec, width: width}
+		f       = formatter{prec: prec}
 		e       = sciE[x.Context.OperatingMode]
 	)
 
@@ -872,18 +855,21 @@ func (x *Big) Format(s fmt.State, c rune) {
 	case 'e', 'E':
 		f.format(x, sci, byte(c))
 	case 'f', 'F':
-		if !hasPrec {
-			prec = 0
-		} else {
+		if hasPrec && x.IsFinite() {
 			// %f's precision means "number of digits after the radix"
-			if x.exp > 0 {
-				f.prec += (x.exp + x.Precision())
+			f.fixed = true
+			if x.isZero() {
+				f.prec = -prec // regardless of x's exponent
+			} else if adj := x.exp + x.Precision(); adj > -prec {
+				f.prec = prec + adj
+			} else if x.Context.RoundingMode.needsInc(0, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
+				// Every significant digit is discarded, so the last
+				// retained digit is an implicit zero that rounds up.
+				f.writeSign(x.Signbit())
+				f.formatPlain([]byte{'1'}, -prec)
+				break
 			} else {
-				if adj := x.exp + x.Precision(); adj > -f.prec {
-					f.prec += adj
-				} else {
-					f.prec = -f.prec
-				}
+				f.prec = -prec
 			}
 		}
 
@@ -931,12 +917,22 @@ func (x *Big) Format(s fmt.State, c rune) {
 		return
 	}
 
+	var formatted string
+	if tmpbuf {
+		formatted = f.w.(*strings.Builder).String()
+	}
+
 	// Need padding out to width.
 	if f.n < int64(width) {
 		switch pad := int64(width) - f.n; {
 		case dash:
 			io.CopyN(s, spaceReader{}, pad)
 		case lpZero:
+			// Like the fmt package, put the zeros after the sign.
+			if formatted != "" && strings.IndexByte("+- ", formatted[0]) >= 0 {
+				io.WriteString(s, formatted[:1])
+				formatted = formatted[1:]
+			}
 			io.CopyN(s, zeroReader{}, pad)
 		case lpSpace:
 			io.CopyN(s, spaceReader{}, pad)
@@ -944,8 +940,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	}
 
 	if tmpbuf {
-		// fmt's internal state type implements stringWriter I think.
-		io.WriteString(s, f.w.(*strings.Builder).String())
+		io.WriteString(s, formatted)
 	}
 }
 
@@ -998,6 +993,15 @@ func (x *Big) Int64() (int64, bool) {
 		return 0, false
 	}
 
+	// Check the truncated digit count before scaling, even for a large
+	// coefficient. Dividing by more digits than we have yields zero.
+	if x.isZero() || x.exp <= -x.Precision() {
+		return 0, true
+	}
+	if x.exp > 19-x.Precision() {
+		return 0, false
+	}
+
 	// x might be too large to fit into an int64 *now*, but
 	// rescaling x might shrink it enough. See issue #20.
 	if !x.isCompact() {
@@ -1035,6 +1039,15 @@ func (x *Big) Uint64() (uint64, bool) {
 		return 0, false
 	}
 
+	// Check the truncated digit count before scaling, even for a large
+	// coefficient. Dividing by more digits than we have yields zero.
+	if x.isZero() || x.exp <= -x.Precision() {
+		return 0, true
+	}
+	if x.exp > 20-x.Precision() {
+		return 0, false
+	}
+
 	// x might be too large to fit into an uint64 *now*, but
 	// rescaling x might shrink it enough. See issue #20.
 	if !x.isCompact() {
@@ -1056,12 +1069,22 @@ func (x *Big) IsFinite() bool {
 
 // IsNormal reports whether x is normal.
 func (x *Big) IsNormal() bool {
-	return x.IsFinite() && x.adjusted() >= x.Context.emin()
+	return x.Context.IsNormal(x)
+}
+
+// IsNormal is like Big.IsNormal but uses c's minimum exponent.
+func (c Context) IsNormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() >= c.emin()
 }
 
 // IsSubnormal reports whether x is subnormal.
 func (x *Big) IsSubnormal() bool {
-	return x.IsFinite() && x.adjusted() < x.Context.emin()
+	return x.Context.IsSubnormal(x)
+}
+
+// IsSubnormal is like Big.IsSubnormal but uses c's minimum exponent.
+func (c Context) IsSubnormal(x *Big) bool {
+	return x.IsFinite() && !x.isZero() && x.adjusted() < c.emin()
 }
 
 // IsInf reports whether x is an infinity according to sign.
@@ -1097,35 +1120,17 @@ func (x *Big) IsInt() bool {
 		return true
 	}
 
-	xp := x.Precision()
-	exp := x.exp
-
-	// 0.001
-	// 0.5
-	if -exp >= xp {
+	// A nonzero coefficient with at most scale digits is below one.
+	if x.exp <= -x.Precision() {
 		return false
 	}
-
-	// 44.00
-	// 1.000
+	scale := uint64(-x.exp)
 	if x.isCompact() {
-		for v := x.compact; v%10 == 0; v /= 10 {
-			exp++
-		}
-		// Avoid the overhead of copying x.unscaled if we know
-		// for a fact it's not an integer.
-	} else if x.unscaled.Bit(0) == 0 {
-		v := new(big.Int).Set(&x.unscaled)
-		r := new(big.Int)
-		for {
-			v.QuoRem(v, c.TenInt, r)
-			if r.Sign() != 0 {
-				break
-			}
-			exp++
-		}
+		divisor, ok := arith.Pow10(scale)
+		return ok && x.compact%divisor == 0
 	}
-	return exp >= 0
+
+	return arith.DivisibleByPowerOfTen(&x.unscaled, scale)
 }
 
 // Mantissa returns the mantissa of x and reports whether the
@@ -1134,7 +1139,8 @@ func (x *Big) IsInt() bool {
 // This may be used to convert a decimal representing a monetary
 // value to its most basic unit (e.g., $123.45 to 12345 cents).
 func (x *Big) Mantissa() (uint64, bool) {
-	return x.compact, x.IsFinite() && x.compact != c.Inflated
+	// MaxUint64 fits but also serves as the inflated representation marker.
+	return x.compact, x.IsFinite() && (x.isCompact() || x.unscaled.IsUint64())
 }
 
 // MarshalText implements encoding.TextMarshaler.
@@ -1147,7 +1153,7 @@ func (x *Big) MarshalText() ([]byte, error) {
 	}
 	var (
 		b = new(bytes.Buffer)
-		f = formatter{w: b, prec: x.Precision(), width: noWidth}
+		f = formatter{w: b, prec: x.Precision()}
 		e = sciE[x.Context.OperatingMode]
 	)
 	b.Grow(x.Precision())
@@ -1155,55 +1161,63 @@ func (x *Big) MarshalText() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Max returns the greater of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Max returns the greater argument, breaking numeric ties with CmpTotal.
+// A quiet NaN is ignored when the other argument is numeric. The first
+// signaling NaN takes precedence. Arguments are never modified or rounded.
 func Max(a, b *Big) *Big {
-	v := a.Cmp(b)
-	if v >= 0 {
-		return a
-	}
-	return b
+	return extreme(a, b, false, +1)
 }
 
-// MaxAbs returns the greater of the absolute value of the provided values.
-//
-// The result is undefined if no values are provided.
+// MaxAbs returns the argument of greatest magnitude, breaking ties with
+// Max. The NaN rules are the same as for Max. At least one value is required.
 func MaxAbs(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.CmpAbs(m) > 0 {
-			m = v
-		}
+		m = extreme(m, v, true, +1)
 	}
 	return m
 }
 
-// Min returns the lesser of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Min returns the least argument, breaking numeric ties with CmpTotal.
+// The NaN rules are the same as for Max. At least one value is required.
 func Min(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.Cmp(m) < 0 {
-			m = v
-		}
+		m = extreme(m, v, false, -1)
 	}
 	return m
 }
 
-// MinAbs returns the lesser of the absolute value of the
-// provided values.
-//
-// The result is undefined if no values are provided.
+// MinAbs returns the argument of least magnitude, breaking ties with
+// Min. The NaN rules are the same as for Max. At least one value is required.
 func MinAbs(x ...*Big) *Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.CmpAbs(m) < 0 {
-			m = v
-		}
+		m = extreme(m, v, true, -1)
 	}
 	return m
+}
+
+// extreme selects b if its comparison to a equals want. Keep the first
+// argument for identical representations or two NaNs of the same kind.
+func extreme(a, b *Big, abs bool, want int) *Big {
+	switch {
+	case a.IsNaN(-1), b.IsNaN(+1):
+		return a
+	case b.IsNaN(-1), a.IsNaN(+1):
+		return b
+	}
+	var r int
+	if abs {
+		r = b.CmpAbs(a)
+	}
+	if r == 0 {
+		r = b.CmpTotal(a)
+	}
+	if r == want {
+		return b
+	}
+	return a
 }
 
 // maxfor sets z to 999...n with the provided sign.
@@ -1242,14 +1256,33 @@ func New(value int64, scale int) *Big {
 	return new(Big).SetMantScale(value, scale)
 }
 
-// Payload returns the payload of x, provided x is a NaN value.
-//
-// If x is not a NaN value, the result is undefined.
+// Payload returns the NaN diagnostic of x if it fits in a uint64.
+// It returns zero for non-NaNs, absent diagnostics and diagnostics too
+// large for a uint64. Use PayloadDigits to retrieve all the digits.
 func (x *Big) Payload() Payload {
-	if !x.IsNaN(0) {
+	if !x.IsNaN(0) || (x.isInflated() && !x.unscaled.IsUint64()) {
 		return 0
 	}
 	return Payload(x.compact)
+}
+
+// PayloadDigits returns the diagnostic digits of a NaN without leading
+// zeros. It returns the empty string for non-NaNs or an absent or zero
+// diagnostic. It is independent of the operating mode and precision.
+func (x *Big) PayloadDigits() string {
+	if !x.IsNaN(0) || x.compact == 0 {
+		return ""
+	}
+	if x.isInflated() {
+		return x.unscaled.String()
+	}
+	return strconv.FormatUint(x.compact, 10)
+}
+
+// Plus sets z to the arithmetic unary plus of x and returns z.
+// See Context.Plus for the treatment of signed zeros and NaNs.
+func (z *Big) Plus(x *Big) *Big {
+	return z.Context.Plus(z, x)
 }
 
 // Precision returns the number of digits in the unscaled form of
@@ -1373,20 +1406,32 @@ func (z *Big) Rem(x, y *Big) *Big {
 // occur if n <= 0. The result of Round will always be in the
 // interval [⌊10**p⌋, z] where p = the precision of z.
 func (z *Big) Round(n int) *Big {
+	if n <= 0 {
+		return z
+	}
 	ctx := z.Context
 	ctx.Precision = n
 	return ctx.Round(z)
 }
 
-// RoundToInt rounds z down to an integral value.
+// RoundToInt rounds z to an integral value using its context's rounding mode.
+// It reports discarded digits via Rounded and Inexact.
 func (z *Big) RoundToInt() *Big {
 	return z.Context.RoundToInt(z)
 }
 
+// RoundToIntegralValue is like RoundToInt without raising Inexact or Rounded.
+func (z *Big) RoundToIntegralValue() *Big {
+	return z.Context.RoundToIntegralValue(z)
+}
+
 // SameQuantum reports whether x and y have the same exponent
-// (scale).
+// (scale), are both infinities, or are both NaNs.
 func (x *Big) SameQuantum(y *Big) bool {
-	return x.Scale() == y.Scale()
+	if x.IsFinite() && y.IsFinite() {
+		return x.exp == y.exp
+	}
+	return x.IsInf(0) && y.IsInf(0) || x.IsNaN(0) && y.IsNaN(0)
 }
 
 // SetSignbit sets z to -z if sign is true, otherwise to +z.
@@ -1406,7 +1451,38 @@ func (x *Big) Scale() int {
 
 // Scan implements fmt.Scanner.
 func (z *Big) Scan(state fmt.ScanState, verb rune) error {
-	return z.scan(byteReader{state})
+	// Leave whitespace and punctuation for fmt to match. A sign belongs
+	// to the token only at the start or immediately after an exponent mark.
+	sign := true
+	token, err := state.Token(true, func(r rune) bool {
+		switch {
+		case r == '+' || r == '-':
+			if !sign {
+				return false
+			}
+		case r == '.', unicode.IsDigit(r), unicode.IsLetter(r):
+		default:
+			return false
+		}
+		sign = r == 'e' || r == 'E'
+		return true
+	})
+	if err != nil {
+		return err
+	}
+	if len(token) == 0 {
+		return io.EOF
+	}
+	var v Big
+	if err := v.UnmarshalText(token); err != nil {
+		return err
+	}
+	if v.Context.Conditions&ConversionSyntax != 0 {
+		return ConversionSyntax
+	}
+	z.Copy(&v)
+	z.Context.Conditions |= v.Context.Conditions
+	return nil
 }
 
 // Set sets z to x and returns z.
@@ -1471,37 +1547,46 @@ func (z *Big) SetFloat(x *big.Float) *Big {
 
 	neg := x.Signbit()
 	if x.Sign() == 0 {
-		if neg {
-			z.form |= signbit
-		}
-		z.compact = 0
-		z.precision = 1
-		return z
+		return z.setZero(0, 0).SetSignbit(neg)
 	}
 
-	z.exp = 0
-	x0 := new(big.Float).Copy(x).SetPrec(big.MaxPrec)
-	x0.Abs(x0)
-	if !x.IsInt() {
-		for !x0.IsInt() {
-			x0.Mul(x0, c.TenFloat)
-			z.exp--
-		}
-	}
-
-	if mant, acc := x0.Uint64(); acc == big.Exact {
-		z.compact = mant
-		z.precision = arith.Length(mant)
-	} else {
-		z.compact = c.Inflated
-		x0.Int(&z.unscaled)
-		z.precision = arith.BigLength(&z.unscaled)
-	}
 	z.form = finite
 	if neg {
 		z.form |= signbit
 	}
-	return z
+	// Write x = m / 2^k with m odd. MinPrec counts the significant
+	// bits through the last one bit, independent of the working precision.
+	p := x.MinPrec()
+	k := int64(p) - int64(x.MantExp(nil))
+	if k <= 0 {
+		z.exp = 0
+		x.Int(&z.unscaled)
+		z.unscaled.Abs(&z.unscaled)
+		return z.norm()
+	}
+
+	if k > int64(arith.MaxInt) {
+		// The decimal scale cannot be represented on a 32-bit host.
+		return z.setNaN(InsufficientStorage, qnan, 0)
+	}
+
+	// Scaling by 2^k is exact. If the scaled exponent does not fit
+	// in a big.Float, take the numerator from the exact fraction.
+	var m big.Int
+	if p <= big.MaxExp {
+		var scaled big.Float
+		scaled.SetMantExp(x, int(k)).Int(&m)
+	} else {
+		r, _ := x.Rat(nil)
+		m.Set(r.Num())
+	}
+
+	// m/2^k = (m*5^k)/10^k. Since m is odd, this is already reduced.
+	z.exp = -int(k)
+	z.unscaled.Exp(c.FiveInt, big.NewInt(k), nil)
+	z.unscaled.Mul(&z.unscaled, &m)
+	z.unscaled.Abs(&z.unscaled)
+	return z.norm()
 }
 
 // SetFloat64 sets z to exactly x.
@@ -1600,10 +1685,24 @@ func (z *Big) SetMantScale(value int64, scale int) *Big {
 // setNaN is an internal NaN-setting method that panics when the
 // OperatingMode is Go.
 func (z *Big) setNaN(c Condition, f form, p Payload) *Big {
+	return z.Context.OperatingMode.setNaN(z, c, f, p)
+}
+
+func (mode OperatingMode) setNaN(z *Big, c Condition, f form, code Payload) *Big {
+	// Invalid operations generate a bare NaN in GDA mode. Never
+	// infer the origin of a payload from its digits: NaN20 is valid
+	// input even though 20 is also the code for zero times infinity.
+	if mode == GDA {
+		code = 0
+	}
+	return mode.setNaNValue(z, c, f, code)
+}
+
+func (mode OperatingMode) setNaNValue(z *Big, c Condition, f form, p Payload) *Big {
 	z.form = f
 	z.compact = uint64(p)
 	z.Context.Conditions |= c
-	if z.Context.OperatingMode == Go {
+	if mode == Go {
 		panic(ErrNaN{Msg: z.Context.Conditions.String()})
 	}
 	return z
@@ -1665,7 +1764,13 @@ var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|(i
 // SetString will only return (nil, false) if a library error
 // occurs. In general, it safe to ignore the bool result.
 func (z *Big) SetString(s string) (*Big, bool) {
-	if err := z.scan(strings.NewReader(s)); err != nil {
+	switch z.scan(strings.NewReader(s)) {
+	case nil:
+	case io.EOF, io.ErrUnexpectedEOF:
+		// A string is a complete input. Empty and truncated literals
+		// are syntax errors, just like any other malformed literal.
+		z.conversionSyntax()
+	default:
 		return nil, false
 	}
 	return z, true
@@ -1743,7 +1848,7 @@ func (x *Big) String() string {
 	}
 	var (
 		b = new(strings.Builder)
-		f = formatter{w: b, prec: x.Precision(), width: noWidth}
+		f = formatter{w: b, prec: x.Precision()}
 		e = sciE[x.Context.OperatingMode]
 	)
 	b.Grow(x.Precision())
@@ -1756,12 +1861,35 @@ func (z *Big) Sub(x, y *Big) *Big {
 	return z.Context.Sub(z, x, y)
 }
 
-// UnmarshalJSON implements json.Unmarshaler.
+// UnmarshalJSON accepts a JSON number or a string in SetString format.
+// JSON null leaves z unchanged. Invalid input returns an error without
+// changing z or its context.
 func (z *Big) UnmarshalJSON(data []byte) error {
-	if len(data) >= 2 && data[0] == '"' && data[len(data)-1] == '"' {
-		data = data[1 : len(data)-1]
+	data = bytes.Trim(data, " \t\r\n")
+	switch {
+	case bytes.Equal(data, []byte("null")):
+		return nil
+	case len(data) > 0 && data[0] == '"':
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		data = []byte(s)
+	case !json.Valid(data):
+		return ConversionSyntax
 	}
-	return z.UnmarshalText(data)
+
+	// Parse into a fresh value so a preexisting ConversionSyntax flag
+	// cannot be mistaken for a failure on this input.
+	var v Big
+	if err := v.UnmarshalText(data); err != nil {
+		return err
+	}
+	if v.Context.Conditions != 0 {
+		return v.Context.Conditions
+	}
+	z.Copy(&v)
+	return nil
 }
 
 // UnmarshalText implements encoding.TextUnmarshaler.
@@ -1808,7 +1936,11 @@ func (x *Big) validate() {
 				panic(fmt.Sprintf("BigLength (%d) != x.Precision() (%d)", bl, xp))
 			}
 		}
-	case snan, ssnan, qnan, sqnan, pinf, ninf:
+	case snan, ssnan, qnan, sqnan:
+		if x.isInflated() && (x.unscaled.Sign() < 0 || x.unscaled.IsUint64() && x.unscaled.Uint64() != c.Inflated) {
+			panic("invalid inflated NaN diagnostic")
+		}
+	case pinf, ninf:
 		// OK
 	case nan:
 		panic(x.form.String())

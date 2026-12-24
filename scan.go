@@ -1,13 +1,21 @@
 package decimal
 
 import (
-	"fmt"
+	"bytes"
 	"io"
 	"math"
+	"strconv"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
 )
+
+// Discard any partial coefficient or diagnostic accumulated before the
+// syntax error. Otherwise those digits become a spurious NaN payload.
+func (z *Big) conversionSyntax() {
+	z.SetNaN(false)
+	z.Context.Conditions |= ConversionSyntax
+}
 
 func (z *Big) scan(r io.ByteScanner) error {
 	if debug {
@@ -44,8 +52,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 	if err != nil {
 		switch err {
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -66,8 +73,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 			z.form = qnan
 			return io.ErrUnexpectedEOF
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -82,8 +88,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 		case Overflow:
 			z.xflow(MinScale, true, neg)
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -152,7 +157,10 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 		}
 	}
 
-	// Parse payload
+	// Keep compact diagnostics allocation-free. On overflow collect the
+	// remaining digits for a single conversion, just as for a coefficient.
+	var payload uint64
+	var wide []byte
 	for {
 		ch, err := r.ReadByte()
 		if err != nil {
@@ -164,21 +172,24 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 		if ch < '0' || ch > '9' {
 			return 0, ConversionSyntax
 		}
-		d := ch - '0'
-		if d >= 10 {
-			return 0, ConversionSyntax
+		d := uint64(ch - '0')
+		if wide == nil && payload <= (math.MaxUint64-d)/10 {
+			payload = payload*10 + d
+			continue
 		}
-		const cutoff = math.MaxUint64/10 + 1
-		if z.compact >= cutoff {
-			return 0, ConversionSyntax
+		if wide == nil {
+			wide = strconv.AppendUint(nil, payload, 10)
 		}
-		z.compact *= 10
-
-		if z.compact+uint64(d) < z.compact {
-			return 0, ConversionSyntax
-		}
-		z.compact += uint64(d)
+		wide = append(wide, ch)
 	}
+	if wide != nil {
+		z.unscaled.SetString(string(wide), 10)
+		payload = c.Inflated
+	} else if payload == c.Inflated {
+		// MaxUint64 is itself a valid diagnostic.
+		z.unscaled.SetUint64(payload)
+	}
+	z.compact = payload
 
 	if signal {
 		return snan, nil
@@ -204,6 +215,13 @@ func (z *Big) scanInfinity(r io.ByteScanner) (form, error) {
 		if ch != s[i] && ch != s[i]-('a'-'A') {
 			return 0, ConversionSyntax
 		}
+	}
+	// The full spelling, like the short form, must end the input.
+	if _, err := r.ReadByte(); err != io.EOF {
+		if err != nil {
+			return 0, err
+		}
+		return 0, ConversionSyntax
 	}
 	return inf, nil
 }
@@ -268,10 +286,19 @@ Loop:
 		}
 	}
 
+	// A lone "." has no digits. The numeric grammar requires at least one.
+	if len(buf) == 0 {
+		return ConversionSyntax
+	}
+
 	if big || z.compact == c.Inflated {
-		z.unscaled.SetString(string(buf), 10)
+		// Overflow implies at least one nonzero digit. Count the digits
+		// directly instead of constructing a power of ten in BigLength.
+		// Keep the original buffer length for the scale below.
+		digits := bytes.TrimLeft(buf, "0")
+		z.unscaled.SetString(string(digits), 10)
 		z.compact = c.Inflated
-		z.precision = arith.BigLength(&z.unscaled)
+		z.precision = len(digits)
 	} else {
 		z.precision = arith.Length(z.compact)
 	}
@@ -300,6 +327,10 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 
 	ch, err = r.ReadByte()
 	if err != nil {
+		if err == io.EOF {
+			// "1e" has an exponent mark and no digits.
+			return ConversionSyntax
+		}
 		return err
 	}
 	var neg bool
@@ -318,6 +349,7 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 	}
 
 	var exp uint64
+	digits := 0
 	for {
 		ch, err := r.ReadByte()
 		if err != nil {
@@ -347,6 +379,12 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 			return Overflow
 		}
 		exp = v
+		digits++
+	}
+
+	// "1e+" and "1e-" have a sign and no digits.
+	if digits == 0 {
+		return ConversionSyntax
 	}
 
 	// z.exp is at most zero here: it only holds the number of digits
@@ -364,24 +402,4 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		z.exp += int(exp)
 	}
 	return nil
-}
-
-// byteReader implementation borrowed from math/big/intconv.go
-
-// byteReader is a local wrapper around fmt.ScanState; it implements the
-// io.ByteReader interface.
-type byteReader struct {
-	fmt.ScanState
-}
-
-func (r byteReader) ReadByte() (byte, error) {
-	ch, size, err := r.ReadRune()
-	if size != 1 && err == nil {
-		err = fmt.Errorf("invalid rune %#U", ch)
-	}
-	return byte(ch), err
-}
-
-func (r byteReader) UnreadByte() error {
-	return r.UnreadRune()
 }

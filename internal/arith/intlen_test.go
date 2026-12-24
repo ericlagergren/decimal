@@ -3,9 +3,9 @@ package arith
 import (
 	"crypto/rand"
 	"io"
-	"math"
 	"math/big"
 	mrand "math/rand"
+	"os"
 	"testing"
 )
 
@@ -80,32 +80,37 @@ func TestBigLength(t *testing.T) {
 		}
 	}
 
-	// Test a really long one.
-	x := new(big.Int).Exp(big.NewInt(10), big.NewInt(1e5), nil)
-	n := len(x.String())
-	if l := BigLength(x); l != n {
-		t.Fatalf("exp(10, 1e5): wanted %d, got %d", n, l)
+	// Cross the compact coefficient boundary and the uncached power path.
+	for _, exponent := range []int64{1, 19, 20, 21, 64, 2500, BigPowTabLen, bigPowCacheMax} {
+		p := new(big.Int).Exp(big.NewInt(10), big.NewInt(exponent), nil)
+		for delta := int64(-1); delta <= 1; delta++ {
+			x := new(big.Int).Add(p, big.NewInt(delta))
+			if got, want := BigLength(x), len(x.String()); got != want {
+				t.Fatalf("BigLength(10^%d%+d) = %d, want %d", exponent, delta, got, want)
+			}
+		}
+	}
+}
+
+func TestBigLengthOverflow(t *testing.T) {
+	if testing.Short() || os.Getenv("DECIMAL_EXHAUSTIVE") != "1" {
+		t.Skip("set DECIMAL_EXHAUSTIVE=1 to allocate a multi-gigabyte integer")
+	}
+	if intSize < 64 {
+		t.Skip("the bit length exceeds the range of a 32-bit int")
 	}
 
-	if testing.Short() {
-		t.Skip("skipping testing enormous big.Int bit-length in short mode")
-	}
-
-	// Randomly chosen length so its bit-length is a smidge above overflowCutoff
-	// to speed up this looong test.
+	// The 14,267,662,176-bit input crosses BigLength's overflow cutoff.
 	nat := make([]big.Word, 222932222)
 	nat[0] = 0xDEADBEEF
 	for bp := 1; bp < len(nat); bp *= 2 {
 		copy(nat[bp:], nat[:bp])
 	}
-	x.SetBits(nat)
-
-	// Used by math/big.nat to determine the size of the output buffer.
-	n = int(float64(x.BitLen())/math.Log2(10)) + 1
-
-	// We're allowed to be +1 larger, but not smaller.
-	if l := BigLength(x); l-n > 1 {
-		t.Fatalf("really freaking big: wanted %d, got %d", n, l)
+	x := new(big.Int).SetBits(nat)
+	// Both 2^(bitLen-1) and 2^bitLen have this many decimal digits.
+	const want = 4294994283
+	if got := int64(BigLength(x)); got != want {
+		t.Fatalf("BigLength(%d bits) = %d, want %d", x.BitLen(), got, int64(want))
 	}
 }
 

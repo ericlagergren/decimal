@@ -2,36 +2,34 @@ package fuzz
 
 import (
 	"fmt"
-	"runtime/debug"
 
 	"github.com/ericlagergren/decimal"
 )
 
+// Fuzz checks the canonical text round trip of every successfully parsed
+// value. SetString can signal syntax errors via either its bool or flags.
 func Fuzz(data []byte) int {
-	debug.SetTraceback("system")
-
-	d := new(decimal.Big)
-	d, ok := d.SetString(string(data))
-	if !ok {
-		if decimal.Regexp.Match(data) && d.Context.Err() == nil {
-			panic(fmt.Sprintf("should work: %q", data))
-		}
+	var x, y decimal.Big
+	if _, ok := x.SetString(string(data)); !ok || x.Context.Conditions != 0 {
 		return 0
 	}
-	d2 := new(decimal.Big)
-	ds := d.String()
-	d2, ok = d2.SetString(ds)
-	if !ok {
-		panic(fmt.Sprintf("SetString(%q) == nil, false", ds))
-	}
-	if d.Cmp(d2) != 0 {
-		panic(fmt.Sprintf(`
-got   : %#v (%q)
-wanted: %#v (%q)
-`, d2, d2, d, d))
-	}
-	if !decimal.Regexp.Match(data) {
-		panic(fmt.Sprintf("got: %q", data))
+	s := x.String()
+	if _, ok := y.SetString(s); !ok || y.Context.Conditions != 0 || !same(&x, &y) || y.String() != s {
+		panic(fmt.Sprintf("SetString(%q) round trip via %q produced %s (%v)", data, s, &y, y.Context.Conditions))
 	}
 	return 1
+}
+
+func same(x, y *decimal.Big) bool {
+	if x.Signbit() != y.Signbit() {
+		return false
+	}
+	switch {
+	case x.IsNaN(0):
+		return y.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.PayloadDigits() == y.PayloadDigits()
+	case x.IsInf(0):
+		return y.IsInf(0)
+	default:
+		return y.IsFinite() && x.Scale() == y.Scale() && x.Cmp(y) == 0
+	}
 }

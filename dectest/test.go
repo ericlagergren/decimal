@@ -4,38 +4,70 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"reflect"
-	"strconv"
+	"strings"
 	"testing"
 
 	. "github.com/ericlagergren/decimal"
-	"github.com/ericlagergren/decimal/internal/arith"
 )
 
+// Test checks a decTest file. Keep evaluating after mismatches so the
+// first failing operation does not hide the rest of the corpus.
 func Test(t *testing.T, file string) {
-	r := open(file)
-	t.Cleanup(func() { r.Close() })
+	t.Helper()
+	TestFile(t, file)
+}
 
+// TestFile runs Test and reports how many records were checked and
+// skipped. A directive-only index file contributes zero to both totals.
+func TestFile(t *testing.T, file string) (checked, skipped int) {
+	t.Helper()
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	totals, err := run(f, testing.Verbose(), func(c *Case, err error) {
+		t.Errorf("%s: %v", c.ShortString(60), err)
+	})
+	t.Logf("decTest checked=%d failed=%d skipped=%d reasons=%v", totals.checked, totals.failed, totals.skipped, totals.reasons)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return totals.checked, totals.skipped
+}
+
+type counts struct {
+	checked, failed, skipped int
+	reasons                  map[string]int
+}
+
+func run(r io.Reader, verbose bool, report func(*Case, error)) (counts, error) {
+	totals := counts{reasons: make(map[string]int)}
 	s := NewScanner(r)
 	for s.Scan() {
 		c := s.Case()
-		if !isSupported(c) {
+		reason := skipReason(c)
+		if reason != "" {
+			totals.skipped++
+			totals.reasons[reason]++
 			continue
 		}
-		if testing.Short() {
-			if _, ok := longRunning[c.ID]; ok {
-				continue
+		totals.checked++
+		if err := evaluate(c); err != nil {
+			totals.failed++
+			// Limit diagnostics per file without limiting coverage.
+			if totals.failed <= 10 || verbose {
+				report(c, err)
 			}
 		}
-		execute(t, c)
 	}
-	if err := s.Err(); err != nil {
-		t.Fatal(err)
-	}
+	return totals, s.Err()
 }
 
 var nilary = map[Op]func(ctx Context, z *Big) *Big{
 	OpReduce:      (Context).Reduce,
+	OpTrim:        Context.Trim,
+	OpToIntegral:  (Context).RoundToIntegralValue,
 	OpToIntegralX: (Context).RoundToInt,
 }
 
@@ -55,10 +87,12 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 		return z.CopyNeg(x)
 	},
 	OpExp:        Context.Exp,
-	OpLogB:       Context.Log10,
+	OpInvert:     Context.Invert,
 	OpLog10:      Context.Log10,
+	OpLogB:       Context.LogB,
 	OpLn:         Context.Log,
 	OpMinus:      Context.Neg,
+	OpPlus:       Context.Plus,
 	OpNextMinus:  Context.NextMinus,
 	OpNextPlus:   Context.NextPlus,
 	OpSquareRoot: Context.Sqrt,
@@ -66,283 +100,179 @@ var unary = map[Op]func(ctx Context, z, x *Big) *Big{
 
 var binary = map[Op]func(ctx Context, z, x, y *Big) *Big{
 	OpAdd: Context.Add,
+	OpAnd: Context.And,
 	OpCopySign: func(_ Context, z, x, y *Big) *Big {
 		return z.CopySign(x, y)
 	},
-	OpDivide:    Context.Quo,
-	OpDivideInt: Context.QuoInt,
-	OpMax: func(_ Context, _, x, y *Big) *Big {
-		return Max(x, y)
-	},
-	OpMaxMag: func(_ Context, _, x, y *Big) *Big {
-		return MaxAbs(x, y)
-	},
-	OpMin: func(_ Context, _, x, y *Big) *Big {
-		return Min(x, y)
-	},
-	OpMinMag: func(_ Context, _, x, y *Big) *Big {
-		return MinAbs(x, y)
-	},
-	OpMultiply:  Context.Mul,
-	OpPower:     Context.Pow,
-	OpRemainder: Context.Rem,
-	OpSubtract:  Context.Sub,
+	OpDivide:        Context.Quo,
+	OpDivideInt:     Context.QuoInt,
+	OpCompareTotal:  Context.CompareTotal,
+	OpCompareTotMag: Context.CompareTotalAbs,
+	OpCompare:       Context.Compare,
+	OpCompareSig:    Context.CompareSignal,
+	OpMax:           Context.Max,
+	OpMaxMag:        Context.MaxAbs,
+	OpMin:           Context.Min,
+	OpMinMag:        Context.MinAbs,
+	OpMultiply:      Context.Mul,
+	OpNextToward:    Context.NextToward,
+	OpOr:            Context.Or,
+	OpQuantize:      Context.QuantizeLike,
+	OpRescale:       Context.Rescale,
+	OpPower:         Context.Pow,
+	OpRemainder:     Context.Rem,
+	OpRemainderNear: Context.RemNear,
+	OpRotate:        Context.Rotate,
+	OpShift:         Context.Shift,
+	OpScaleB:        Context.ScaleB,
+	OpSubtract:      Context.Sub,
+	OpXor:           Context.Xor,
 }
 
 var ternary = map[Op]func(ctx Context, z, x, y, u *Big) *Big{
 	OpFMA: Context.FMA,
 }
 
-var decConditions = map[Condition]Condition{
-	Clamped:             Clamped,
-	ConversionSyntax:    ConversionSyntax,
-	DivisionByZero:      DivisionByZero,
-	DivisionImpossible:  DivisionImpossible,
-	DivisionUndefined:   DivisionUndefined,
-	Inexact:             Inexact,
-	InsufficientStorage: InsufficientStorage,
-	InvalidContext:      InvalidContext,
-	InvalidOperation:    InvalidOperation,
-	Overflow:            Overflow,
-	Rounded:             Rounded,
-	Subnormal:           Subnormal,
-	Underflow:           Underflow,
+func arity(op Op) int {
+	switch op {
+	case OpClass, OpToSci, OpToEng:
+		return 1
+	case OpSameQuantum:
+		return 2
+	}
+	switch {
+	case nilary[op] != nil || unary[op] != nil:
+		return 1
+	case binary[op] != nil:
+		return 2
+	case ternary[op] != nil:
+		return 3
+	}
+	return 0
 }
 
-func execute(t *testing.T, c *Case) {
-	if c.MaxScale > MaxScale {
-		t.Fatalf("invalid max scale: %d", c.MaxScale)
+func skipReason(c *Case) string {
+	if c.Conditions&lostDigits != 0 {
+		return "lost digits"
 	}
-
-	if c.MinScale < MinScale {
-		t.Fatalf("invalid min scale: %d", c.MinScale)
+	if arity(c.Op) == 0 {
+		return c.Op.String()
 	}
-
-	if c.MinScale < MinScale {
-		t.Fatalf("invalid min scale: %d", c.MinScale)
+	if c.Output == NoData {
+		return "absent result"
 	}
-
-	if c.Prec < MinPrecision || c.Prec > MaxPrecision {
-		t.Fatalf("invalid precision: %d", c.Prec)
+	if c.Prec > MaxPrecision || c.MaxScale > MaxScale || c.MinScale < MinScale {
+		return "architecture limits"
 	}
+	return ""
+}
 
-	if _, ok := skip[c.ID]; ok {
-		// Can't use t.Skip since it'll fail the entire category,
-		// which we do not want.
-		t.Logf("skipped test %s", c.ID)
-		return
+func evaluate(c *Case) error {
+	if n := arity(c.Op); n == 0 || len(c.Inputs) != n || c.Output == "" {
+		return fmt.Errorf("expected %d operands and a result", n)
 	}
-
-	flags, ok := convertConditions(c.Conditions)
-	if !ok {
-		t.Fatalf("invalid condition(s): %s", c.Conditions)
+	if c.Prec < MinPrecision {
+		return fmt.Errorf("invalid precision %d", c.Prec)
 	}
-
 	ctx := Context{
-		Precision:     c.Prec,
-		OperatingMode: GDA,
-		RoundingMode:  c.Mode,
-		MinScale:      c.MinScale,
-		MaxScale:      c.MaxScale,
+		Precision: c.Prec, Clamp: c.Clamp, OperatingMode: GDA, RoundingMode: c.Mode,
+		MinScale: c.MinScale, MaxScale: c.MaxScale,
+		MinScaleSet: c.zeroMin, MaxScaleSet: c.zeroMax,
+		DecNumberLimits: true,
 	}
-
-	z, x, y, u := parseInputs(ctx, c)
-	r := parseOutput(ctx, c, flags)
-
-	if nfn, ok := nilary[c.Op]; ok {
-		check(t, nfn(ctx, x), r, c, flags)
-	} else if ufn, ok := unary[c.Op]; ok {
-		check(t, ufn(ctx, z, x), r, c, flags)
-	} else if bfn, ok := binary[c.Op]; ok {
-		check(t, bfn(ctx, z, x, y), r, c, flags)
-	} else if tfn, ok := ternary[c.Op]; ok {
-		check(t, tfn(ctx, z, x, y, u), r, c, flags)
-	} else {
+	z := WithContext(ctx)
+	if c.Op == OpToSci || c.Op == OpToEng {
+		// Pass malformed literals to the parser intact and check its status.
+		if _, ok := ctx.SetString(z, string(c.Inputs[0])); !ok {
+			return fmt.Errorf("SetString rejected input without a decimal result")
+		}
+		if c.Op == OpToEng {
+			return checkText(c, z.EngineeringString(), z.Context.Conditions)
+		}
+		return checkText(c, z.String(), z.Context.Conditions)
+	}
+	x, y, u, err := parseInputs(ctx, c)
+	if err != nil {
+		return err
+	}
+	switch {
+	case nilary[c.Op] != nil:
+		z = nilary[c.Op](ctx, x)
+	case unary[c.Op] != nil:
+		z = unary[c.Op](ctx, z, x)
+	case binary[c.Op] != nil:
+		z = binary[c.Op](ctx, z, x, y)
+	case ternary[c.Op] != nil:
+		z = ternary[c.Op](ctx, z, x, y, u)
+	default:
 		switch c.Op {
 		case OpClass:
-			assert(t, c, x.Class(), r)
-		case OpCompare:
-			rv := x.Cmp(y)
-			r, _, snan := cmp(t, c)
-			assert(t, c, rv, r)
-			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
-		case OpCompareTotal:
-			rv := x.CmpTotal(y)
-			r, _, snan := cmp(t, c)
-			assert(t, c, rv, r)
-			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
-		case OpCompareTotMag:
-			rv := x.CmpTotalAbs(y)
-			r, _, snan := cmp(t, c)
-			assert(t, c, rv, r)
-			assert(t, c, snan, x.Context.Conditions&InvalidOperation != 0)
-		case OpMax:
-			check(t, z.Set(Max(x, y)), r, c, flags)
-		case OpMin:
-			check(t, z.Set(Min(x, y)), r, c, flags)
-		case OpQuantize:
-			v, _ := y.Int64()
-			if v > arith.MaxInt {
-				t.Logf("%s: int out of range: %d", c.ID, v)
-				return
-			}
-			check(t, x.Quantize(int(v)), r, c, flags)
+			return checkText(c, ctx.Class(x), x.Context.Conditions)
 		case OpSameQuantum:
-			rv := x.SameQuantum(y)
-			assert(t, c, rv, c.Output == Data("1"))
-		case OpToSci:
-			rv := fmt.Sprintf("%E", x)
-			assert(t, c, rv, string(c.Output))
-		default:
-			t.Fatalf("unknown op: " + c.Op.String())
+			result := "0"
+			if x.SameQuantum(y) {
+				result = "1"
+			}
+			return checkText(c, result, x.Context.Conditions)
 		}
 	}
+	if strings.Contains(string(c.Output), "#") {
+		return checkEncoded(c, z)
+	}
+	want := WithContext(ctx)
+	if _, ok := want.SetString(string(c.Output)); !ok || want.Context.Conditions != 0 {
+		return fmt.Errorf("invalid expected decimal %q", c.Output)
+	}
+	want.Context.Conditions = resultConditions(c)
+	if !equal(z, want) {
+		return fmt.Errorf("got %s (%v), want %s (%v)", z, z.Context.Conditions, want, want.Context.Conditions)
+	}
+	return nil
 }
 
-func isSupported(c *Case) bool {
-	if c.Clamp {
-		return false
+func checkText(c *Case, got string, flags Condition) error {
+	if got != string(c.Output) || flags != c.Conditions {
+		return fmt.Errorf("got %q (%v), want %q (%v)", got, flags, c.Output, c.Conditions)
 	}
+	return nil
+}
 
-	if _, ok := convertConditions(c.Conditions); !ok {
-		return false
-	}
-
-	var opSupported bool
-	if _, ok := nilary[c.Op]; ok {
-		opSupported = true
-	} else if _, ok := unary[c.Op]; ok {
-		opSupported = true
-	} else if _, ok := binary[c.Op]; ok {
-		opSupported = true
-	} else if _, ok := ternary[c.Op]; ok {
-		opSupported = true
-	} else {
-		switch c.Op {
-		case OpClass, OpCompare, OpCompareTotal, OpCompareTotMag,
-			OpMax, OpMin, OpQuantize, OpSameQuantum, OpToSci:
-			opSupported = true
+func parseInputs(ctx Context, c *Case) (x, y, u *Big, err error) {
+	var operands [3]*Big
+	for i, d := range c.Inputs {
+		if d == "#" {
+			// Only operations with a decimal result and a checked operand
+			// can report invalid operation for a missing reference.
+			switch c.Op {
+			case OpClass, OpSameQuantum, OpCanonical, OpCopy, OpCopyAbs,
+				OpCopyNegate, OpCopySign, OpApply, OpToIntegral, OpToIntegralX:
+				return nil, nil, nil, fmt.Errorf("%s does not accept null operands", c.Op)
+			}
+			continue
 		}
+		s, err := fixtureLiteral(string(d))
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("invalid operand %d: %q: %w", i+1, d, err)
+		}
+		v := WithContext(ctx)
+		if _, ok := v.SetString(s); !ok || v.Context.Conditions != 0 {
+			return nil, nil, nil, fmt.Errorf("invalid operand %d: %q (%v)", i+1, d, v.Context.Conditions)
+		}
+		operands[i] = v
 	}
-	return opSupported
-}
-
-func open(fpath string) io.ReadCloser {
-	file, err := os.Open(fpath)
-	if err != nil {
-		panic(err)
-	}
-	return file
-}
-
-func parseOutput(ctx Context, c *Case, f Condition) *Big {
-	r := c.Output.toBig(ctx)
-	r.Context.Conditions = f
-	return r
-}
-
-func (d Data) toBig(ctx Context) *Big {
-	if d == NoData {
-		return New(0, 0).SetInf(false)
-	}
-	var z Big
-	_, ok := z.SetString(string(d.TrimQuotes()))
-	if !ok {
-		z.SetNaN(true)
-	}
-	return &z
-}
-
-func parseInputs(ctx Context, c *Case) (z, x, y, u *Big) {
-	z = new(Big)
-	switch len(c.Inputs) {
-	case 3:
-		u = c.Inputs[2].toBig(ctx)
-		fallthrough
-	case 2:
-		y = c.Inputs[1].toBig(ctx)
-		fallthrough
-	case 1:
-		x = c.Inputs[0].toBig(ctx)
-	case 0:
-		break
-	default:
-		panic(fmt.Errorf("%s: invalid number of inputs (%d)", c.ID, len(c.Inputs)))
-	}
-	return
-}
-
-func assert(t *testing.T, c *Case, a, b interface{}) {
-	t.Helper()
-
-	if !reflect.DeepEqual(a, b) {
-		t.Fatalf(`%s
-wanted: %v
-got   : %v
-`, c.ShortString(22), b, a)
-	}
-}
-
-func check(t *testing.T, z, r *Big, c *Case, flags Condition) {
-	t.Helper()
-
-	if !equal(z, r) {
-		str := fmt.Sprintf(`%s
-wanted: %q (%s:%d)
-got   : %q (%s:%d)
-`,
-			c.ShortString(10000),
-			r, flags, -r.Scale(),
-			z, z.Context.Conditions, -z.Scale(),
-		)
-		t.Fatal(str)
-	}
-}
-
-func cmp(t *testing.T, c *Case) (int, bool, bool) {
-	t.Helper()
-
-	qnan, snan := Data(c.Output).IsNaN()
-	if qnan || snan {
-		return 0, qnan, snan
-	}
-	r, err := strconv.Atoi(string(c.Output))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r, false, false
+	return operands[0], operands[1], operands[2], nil
 }
 
 func equal(x, y *Big) bool {
-	if x.Signbit() != y.Signbit() {
+	if x.Signbit() != y.Signbit() || x.Context.Conditions != y.Context.Conditions {
 		return false
 	}
-	if x.IsFinite() != y.IsFinite() {
-		return false
+	switch {
+	case y.IsInf(0):
+		return x.IsInf(0)
+	case y.IsNaN(0):
+		return x.IsNaN(0) && x.IsNaN(-1) == y.IsNaN(-1) && x.PayloadDigits() == y.PayloadDigits()
+	default:
+		return x.IsFinite() && x.Scale() == y.Scale() && x.Precision() == y.Precision() && x.Cmp(y) == 0
 	}
-	if !x.IsFinite() {
-		return (x.IsInf(0) && y.IsInf(0)) || (x.IsNaN(0) && y.IsNaN(0))
-	}
-	if x.Context.Conditions != y.Context.Conditions {
-		return false
-	}
-	cmp := x.Cmp(y) == 0
-	scl := x.Scale() == y.Scale()
-	prec := x.Precision() == y.Precision()
-	return cmp && scl && prec
-}
-
-func convertConditions(c Condition) (Condition, bool) {
-	var r Condition
-	x := c // check to make sure all flags are copied
-	for k, v := range decConditions {
-		if c&k == k {
-			r |= v
-			x ^= k
-		}
-	}
-	if x != 0 {
-		return 0, false
-	}
-	return r, true
 }

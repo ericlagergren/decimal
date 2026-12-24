@@ -21,28 +21,7 @@ func Canonical(z, x *decimal.Big) *decimal.Big {
 	return z.Canonical(x)
 }
 
-// CmpTotal compares x and y in a manner similar to the Big.Cmp,
-// but allows ordering of all abstract representations.
-//
-// In particular, this means NaN values have a defined ordering.
-// From lowest to highest the ordering is:
-//
-//    -NaN
-//    -sNaN
-//    -Infinity
-//    -127
-//    -1.00
-//    -1
-//    -0.000
-//    -0
-//    +0
-//    +1.2300
-//    +1.23
-//    +1E+9
-//    +Infinity
-//    +sNaN
-//    +NaN
-//
+// CmpTotal compares all representations as described by Big.CmpTotal.
 func CmpTotal(x, y *decimal.Big) int {
 	return x.CmpTotal(y)
 }
@@ -72,57 +51,28 @@ func Mantissa(x *decimal.Big) (uint64, bool) {
 	return x.Mantissa()
 }
 
-// Max returns the greater of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Max returns the greatest argument using decimal.Max.
 func Max(x ...*decimal.Big) *decimal.Big {
 	m := x[0]
 	for _, v := range x[1:] {
-		if v.Cmp(m) > 0 {
-			m = v
-		}
+		m = decimal.Max(m, v)
 	}
 	return m
 }
 
-// MaxAbs returns the greater of the absolute value of the provided values.
-//
-// The result is undefined if no values are provided.
+// MaxAbs returns the argument of greatest magnitude using decimal.MaxAbs.
 func MaxAbs(x ...*decimal.Big) *decimal.Big {
-	m := x[0]
-	for _, v := range x[1:] {
-		if v.CmpAbs(m) > 0 {
-			m = v
-		}
-	}
-	return m
+	return decimal.MaxAbs(x...)
 }
 
-// Min returns the lesser of the provided values.
-//
-// The result is undefined if no values are are provided.
+// Min returns the least argument using decimal.Min.
 func Min(x ...*decimal.Big) *decimal.Big {
-	m := x[0]
-	for _, v := range x[1:] {
-		if v.Cmp(m) < 0 {
-			m = v
-		}
-	}
-	return m
+	return decimal.Min(x...)
 }
 
-// MinAbs returns the lesser of the absolute value of the
-// provided values.
-//
-// The result is undefined if no values are provided.
+// MinAbs returns the argument of least magnitude using decimal.MinAbs.
 func MinAbs(x ...*decimal.Big) *decimal.Big {
-	m := x[0]
-	for _, v := range x[1:] {
-		if v.CmpAbs(m) < 0 {
-			m = v
-		}
-	}
-	return m
+	return decimal.MinAbs(x...)
 }
 
 // NextMinus sets z to the smallest representable number that's
@@ -146,7 +96,7 @@ func NextPlus(z, x *decimal.Big) *decimal.Big {
 }
 
 // SameQuantum reports whether x and y have the same exponent
-// (scale).
+// (scale), are both infinities, or are both NaNs.
 func SameQuantum(x, y *decimal.Big) bool {
 	return x.SameQuantum(y)
 }

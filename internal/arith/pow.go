@@ -12,9 +12,22 @@ const (
 	// PowTabLen is the largest cached power for integers.
 	PowTabLen = 20
 
-	// BigPowTabLen is the largest cached power for *big.Ints.
-	BigPowTabLen = 1e5
+	// BigPowTabLen is the length of the dense table of *big.Int powers.
+	// Its size is quadratic in this length, about 3.5 MB when full.
+	BigPowTabLen = 4096
+
+	// Powers in [BigPowTabLen, bigPowCacheMax) are cached one at a time
+	// in a small direct-mapped table. Arithmetic at a given precision
+	// tends to repeat a few exponents. A full cache holds under 3 MB.
+	bigPowCacheMax = 1e5
+	bigPowCacheLen = 64
 )
+
+// bigPower is an immutable cache entry for 10**n.
+type bigPower struct {
+	n uint64
+	x *big.Int
+}
 
 var (
 	pow10tab = [PowTabLen]uint64{
@@ -41,6 +54,10 @@ var (
 	}
 	bigMu       sync.Mutex // protects writes to bigPow10Tab
 	bigPow10Tab atomic.Value
+
+	// bigPowCache[n%bigPowCacheLen] holds the *bigPower last computed
+	// for that slot. A race between writers only repeats some work.
+	bigPowCache [bigPowCacheLen]atomic.Value
 )
 
 func loadBigTable() []*big.Int {
@@ -51,23 +68,22 @@ func storeBigTable(x *[]*big.Int) {
 	bigPow10Tab.Store(x)
 }
 
-// PowOfTenBig reports whether x is a power of 10.
-func PowOfTenBig(x *big.Int) bool {
-	if x.Bit(0) != 0 {
-		return x.Cmp(c.OneInt) == 0
+// PowOfTenBig reports whether x is a power of ten. The caller supplies
+// the decimal digit count of the positive coefficient x.
+func PowOfTenBig(x *big.Int, digits int) bool {
+	// The only candidate is 10^n. It has exactly n factors of two.
+	n := uint(digits - 1)
+	if x.TrailingZeroBits() != n {
+		return false
 	}
-	if x.Sign() == 0 {
-		return true
+	// Reuse a cached power when available. A single comparison should
+	// not populate the table with every smaller power.
+	if tab := loadBigTable(); n < uint(len(tab)) {
+		return x.Cmp(tab[n]) == 0
 	}
-	q := new(big.Int).Set(x)
-	r := new(big.Int)
-	for len := BigLength(x); len > 20; len-- {
-		q.QuoRem(q, c.TenInt, r)
-		if r.Sign() != 0 {
-			return false
-		}
-	}
-	return PowOfTen(q.Uint64())
+	var power big.Int
+	power.Exp(c.TenInt, new(big.Int).SetUint64(uint64(n)), nil)
+	return x.Cmp(&power) == 0
 }
 
 // PowOfTen reports whether x is a power of 10.
@@ -101,6 +117,24 @@ func PowOfTen(x uint64) bool {
 	}
 }
 
+// DivisibleByPowerOfTen reports whether 10^scale divides the positive x.
+func DivisibleByPowerOfTen(x *big.Int, scale uint64) bool {
+	// Divisibility by 10^scale requires at least scale factors of two.
+	if uint64(x.TrailingZeroBits()) < scale {
+		return false
+	}
+	var r big.Int
+	if tab := loadBigTable(); scale < uint64(len(tab)) {
+		return r.Rem(x, tab[scale]).Sign() == 0
+	}
+
+	// Only the factors of five remain to check. Compute one divisor
+	// without extending the shared table of powers of ten.
+	var divisor big.Int
+	divisor.Exp(c.FiveInt, new(big.Int).SetUint64(scale), nil)
+	return r.Rem(x, &divisor).Sign() == 0
+}
+
 // BigPow10 computes 10**n.
 //
 // The returned *big.Int must not be modified.
@@ -112,16 +146,25 @@ func BigPow10(n uint64) *big.Int {
 		return tab[n]
 	}
 
-	// Too large for our table.
-	if n >= BigPowTabLen {
-		// As an optimization, we don't need to start from
-		// scratch each time. Start from the largest term we've
-		// found so far.
-		partial := tab[tabLen-1]
-		p := new(big.Int).SetUint64(n - (tabLen - 1))
-		return p.Mul(partial, p.Exp(c.TenInt, p, nil))
+	if n < BigPowTabLen {
+		return growBigTen(n)
 	}
-	return growBigTen(n)
+	if n >= bigPowCacheMax {
+		return bigPow10(n)
+	}
+	slot := &bigPowCache[n%bigPowCacheLen]
+	if p, ok := slot.Load().(*bigPower); ok && p.n == n {
+		return p.x
+	}
+	x := bigPow10(n)
+	slot.Store(&bigPower{n: n, x: x})
+	return x
+}
+
+// bigPow10 computes 10**n without consulting either cache.
+func bigPow10(n uint64) *big.Int {
+	p := new(big.Int).SetUint64(n)
+	return p.Exp(c.TenInt, p, nil)
 }
 
 func growBigTen(n uint64) *big.Int {
@@ -139,7 +182,7 @@ func growBigTen(n uint64) *big.Int {
 		return tab[n]
 	}
 
-	// n < BigTabLen
+	// n < BigPowTabLen
 
 	newLen := tableLen * 2
 	for newLen <= n {
