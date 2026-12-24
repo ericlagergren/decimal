@@ -288,7 +288,7 @@ func (table pyTable) check(row string) (pyOutcome, error) {
 		gotFlags = gotFlags&^(DivisionUndefined|DivisionImpossible) | InvalidOperation
 	}
 	if gotFlags == flags {
-		if pyValueEqual(z, want, hasNaN) {
+		if pyValueEqual(z, want) {
 			return pyChecked, nil
 		}
 		// Only inexact power has a tolerance. All other comparisons
@@ -307,7 +307,7 @@ func pyShort(s string) string {
 	return s
 }
 
-func pyValueEqual(got, want *Big, hasNaN bool) bool {
+func pyValueEqual(got, want *Big) bool {
 	if got.Signbit() != want.Signbit() || got.IsFinite() != want.IsFinite() {
 		return false
 	}
@@ -315,10 +315,7 @@ func pyValueEqual(got, want *Big, hasNaN bool) bool {
 		return got.IsInf(0)
 	}
 	if want.IsNaN(0) {
-		// Newly generated NaNs may carry Go diagnostic IDs. A supplied
-		// NaN payload, in contrast, must propagate unchanged.
-		return got.IsNaN(0) && got.IsNaN(-1) == want.IsNaN(-1) &&
-			(got.Payload() == want.Payload() || !hasNaN && want.Payload() == 0)
+		return got.IsNaN(0) && got.IsNaN(-1) == want.IsNaN(-1) && got.PayloadDigits() == want.PayloadDigits()
 	}
 	return got.Cmp(want) == 0 && got.Scale() == want.Scale() && got.Precision() == want.Precision()
 }

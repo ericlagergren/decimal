@@ -28,9 +28,9 @@ type Generator interface {
 	Term() Term
 }
 
-// Contexter allows Generators to provide a different Context than z's. It's
-// intended to be analogous to the relationship between, for example,
-// Context.Mul and Big.Mul.
+// Contexter lets a Generator override the Context passed to Wallis or
+// Lentz, including the precision used for default scratch space and the
+// final result.
 type Contexter interface {
 	Context() Context
 }
@@ -39,23 +39,9 @@ type Contexter interface {
 
 // Walliser is analogous to Lentzer, except it's for the Wallis function.
 type Walliser interface {
-	// Wallis provides the backing storage for a Generator passed to the Wallis
-	// function. See the Lentzer interface for more information.
+	// Wallis provides scratch space and an absolute tolerance eps
+	// for the difference between successive convergents.
 	Wallis() (a, a1, b, b1, p, eps *Big)
-}
-
-type walliser struct {
-	prec int
-}
-
-func (w walliser) Wallis() (a, a1, b, b1, p, eps *Big) {
-	a = WithPrecision(w.prec)
-	a1 = WithPrecision(w.prec)
-	b = WithPrecision(w.prec)
-	b1 = WithPrecision(w.prec)
-	p = WithPrecision(w.prec)
-	eps = New(1, w.prec)
-	return a, a1, b, b1, p, eps
 }
 
 // Wallis sets z to the result of the continued fraction provided
@@ -64,47 +50,50 @@ func (w walliser) Wallis() (a, a1, b, b1, p, eps *Big) {
 // The fraction is evaluated in a top-down manner, using the
 // recurrence algorithm discovered by John Wallis. For more
 // information on continued fraction representations, see the
-// Lentz function.
+// Lentz function. By default, Wallis stops when consecutive
+// rounded convergents agree. A Walliser may supply a tolerance.
 func (c Context) Wallis(z *Big, g Generator) *Big {
-	if !g.Next() {
+	if cg, ok := g.(Contexter); ok {
+		c = cg.Context()
+	}
+	if z.invalidContext(c) || !g.Next() {
 		return z
 	}
 
-	ws, ok := g.(Walliser)
-	if !ok {
-		ws = walliser{prec: c.precision() + 5}
+	a, a_1, b, b_1, p := new(Big), new(Big), new(Big), new(Big), new(Big)
+	var eps *Big
+	if ws, ok := g.(Walliser); ok {
+		a, a_1, b, b_1, p, eps = ws.Wallis()
 	}
-	a, a_1, b, b_1, p, eps := ws.Wallis()
 
 	t := g.Term()
-
 	a_1.SetUint64(1)
 	a.Copy(t.B)
+	b_1.SetUint64(0)
 	b.SetUint64(1)
-
-	ctx := z.Context
-	if c, ok := g.(Contexter); ok {
-		ctx = c.Context()
-	}
+	p.Copy(a)
 
 	// A finite fraction may consist of B0 alone. Delay writing z until
 	// the generator has had a chance to read its input for the next term.
-	if !g.Next() {
-		return z.Copy(a)
+	if !a.IsFinite() || !g.Next() {
+		return c.Set(z, a)
 	}
-	for p.IsFinite() {
+	for {
 		t = g.Term()
 
 		z.Copy(a)
-		ctx.FMA(a, a, t.B, ctx.Mul(a_1, a_1, t.A))
+		c.FMA(a, a, t.B, c.Mul(a_1, a_1, t.A))
 		a_1.Copy(z)
 
 		z.Copy(b)
-		ctx.FMA(b, b, t.B, ctx.Mul(b_1, b_1, t.A))
+		c.FMA(b, b, t.B, c.Mul(b_1, b_1, t.A))
 		b_1.Copy(z)
 
-		ctx.Quo(z, a, b)
-		if ctx.Sub(p, z, p).CmpAbs(eps) <= 0 {
+		c.Quo(z, a, b)
+		if !z.IsFinite() || z.Cmp(p) == 0 {
+			break
+		}
+		if eps != nil && c.Sub(p, z, p).CmpAbs(eps) <= 0 {
 			break
 		}
 		p.Copy(z)
@@ -121,26 +110,14 @@ type Lentzer interface {
 	// Lentz provides the backing storage for a Generator passed to the Lentz
 	// function.
 	//
-	// In Contexter isn't implemented, f, Δ, C, and D should have large enough
-	// precision to provide a correct result, (See note for the Lentz function.)
+	// Arithmetic uses the effective Context, independent of the
+	// contexts stored on f, Δ, C, and D.
 	//
 	// eps should be a sufficiently small decimal, likely 1e-15 or smaller.
 	//
 	// For more information, refer to "Numerical Recipes in C: The Art of
 	// Scientific Computing" (ISBN 0-521-43105-5), pg 171.
 	Lentz() (f, Δ, C, D, eps *Big)
-}
-
-// lentzer implements the Lentzer interface.
-type lentzer struct{ prec int }
-
-func (l lentzer) Lentz() (f, Δ, C, D, eps *Big) {
-	f = WithPrecision(l.prec)
-	Δ = WithPrecision(l.prec)
-	C = WithPrecision(l.prec)
-	D = WithPrecision(l.prec)
-	eps = New(1, l.prec)
-	return f, Δ, C, D, eps
 }
 
 var tiny = New(10, 60)
@@ -175,40 +152,29 @@ var tiny = New(10, 60)
 //
 // Note: the accuracy of the result may be affected by the
 // precision of intermediate results. If larger precision is
-// desired, it may be necessary for the Generator to implement
-// the Lentzer interface and set a higher precision for f, Δ, C,
-// and D.
+// desired, use a higher precision Context or a Generator that
+// implements Contexter.
 func (c Context) Lentz(z *Big, g Generator) *Big {
-	// We use the modified Lentz algorithm from
-	// "Numerical Recipes in C: The Art of Scientific Computing" (ISBN
-	// 0-521-43105-5), pg 171.
-	//
-	// Set f0 = b0; if b0 = 0 set f0 = tiny.
-	// Set C0 = f0.
-	// Set D0 = 0.
-	// For j = 1, 2,...
-	// 		Set D_j = b_j+a_j*D{_j−1}.
-	// 		If D_j = 0, set D_j = tiny.
-	// 		Set C_j = b_j+a_j/C{_j−1}.
-	// 		If C_j = 0, set C_j = tiny.
-	// 		Set D_j = 1/D_j.
-	// 		Set ∆_j = C_j*D_j.
-	// 		Set f_j = f{_j-1}∆j.
-	// 		If |∆_j - 1| < eps then exit.
-
-	if !g.Next() {
+	// Modified Lentz algorithm from "Numerical Recipes in C:
+	// The Art of Scientific Computing" (ISBN 0-521-43105-5), pg 171.
+	if cg, ok := g.(Contexter); ok {
+		c = cg.Context()
+	}
+	if z.invalidContext(c) || !g.Next() {
 		return z
 	}
 
-	// See if our Generator provides us with backing storage.
-	lz, ok := g.(Lentzer)
-	if !ok {
-		// TODO(eric): what is a sensible default precision?
-		lz = lentzer{prec: c.precision() + 5}
+	f, Δ, C, D := new(Big), new(Big), new(Big), new(Big)
+	var eps *Big
+	if lz, ok := g.(Lentzer); ok {
+		f, Δ, C, D, eps = lz.Lentz()
+	} else {
+		eps = New(1, c.precision()+5)
 	}
-	f, Δ, C, D, eps := lz.Lentz()
+	// Generator-provided scratch space may have been used before.
+	f.Context.Conditions, C.Context.Conditions, D.Context.Conditions = 0, 0, 0
 
-	// tiny should be less than typical values of eps.
+	// Only a zero denominator requires the modified Lentz safeguard.
 	tiny := tiny
 	if eps.Scale() > tiny.Scale() {
 		tiny = New(10, min(eps.Scale()*2, c.emax()))
@@ -216,56 +182,77 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 
 	t := g.Term()
 
-	if t.B.Sign() != 0 {
-		f.Copy(t.B)
-	} else {
-		f.Copy(tiny)
+	// An isolated B0 is the result, even when it is zero. Copy it
+	// before Next, which may reuse the term's storage.
+	f.Copy(t.B)
+	if !g.Next() {
+		return c.Set(z, f)
 	}
 	C.Copy(f)
 	D.SetUint64(0)
+	Δ.SetUint64(1) // A_{-1}/B_0
+	afterZero := false
 
-	ctx := z.Context
-	if c, ok := g.(Contexter); ok {
-		ctx = c.Context()
-	}
-
-	for g.Next() && f.IsFinite() {
+	for f.IsFinite() {
 		t = g.Term()
 
-		// Set D_j = b_j + a_j*D{_j-1}
-		// Reuse D for the multiplication.
-		ctx.FMA(D, t.A, D, t.B) // D.Add(t.B, D.Mul(t.A, D))
-
-		// If D_j = 0, set D_j = tiny
-		if D.Sign() == 0 {
+		c.FMA(D, t.A, D, t.B)
+		if D.IsFinite() && D.isZero() {
 			D.Copy(tiny)
 		}
 
-		// Set C_j = b_j + a_j/C{_j-1}
-		// Reuse C for the division.
-		ctx.Add(C, t.B, ctx.Quo(C, t.A, C))
+		// For convergent A_j/B_j, C_j = A_j/A_{j-1} and
+		// D_j = B_{j-1}/B_j. When A_{j-1} is zero, use the
+		// saved A_{j-2}/B_{j-1} instead of perturbing the result.
+		if afterZero {
+			// The reciprocal of the previous C is zero.
+			C.Copy(t.B)
+			afterZero = false
+		} else if C.IsFinite() && C.isZero() {
+			c.Mul(f, Δ, t.A)
+			c.Quo(f, f, D)
+			if !f.IsFinite() || !g.Next() {
+				break
+			}
+			c.Quo(D, one.get(), D)
+			afterZero = true
+			continue
+		} else {
+			c.Add(C, t.B, c.Quo(C, t.A, C))
+		}
 
-		// If C_j = 0, set C_j = tiny
-		if C.Sign() == 0 {
-			C.Copy(tiny)
+		if C.IsFinite() && C.isZero() {
+			if !g.Next() {
+				f.SetUint64(0)
+				break
+			}
+			Δ.Context.Conditions = 0
+			c.Quo(Δ, f, D) // A_{j-1}/B_j
+			f.Context.Conditions |= Δ.Context.Conditions
+			f.SetUint64(0)
+			c.Quo(D, one.get(), D)
+			continue
 		}
 
 		// Set D_j = 1/D_j
-		ctx.Quo(D, one.get(), D)
+		c.Quo(D, one.get(), D)
 
 		// Set Δ_j = C_j*D_j
-		ctx.Mul(Δ, C, D)
+		// Keep rounding from the update, excluding the convergence test.
+		Δ.Context.Conditions = 0
+		c.Mul(Δ, C, D)
+		f.Context.Conditions |= Δ.Context.Conditions
 
 		// Set f_j = f{_j-1}*Δ_j
-		ctx.Mul(f, f, Δ)
+		c.Mul(f, f, Δ)
 
 		// If |Δ_j - 1| < eps then exit
-		if ctx.Sub(Δ, Δ, one.get()).CmpAbs(eps) < 0 {
+		if c.Sub(Δ, Δ, one.get()).CmpAbs(eps) < 0 || !g.Next() {
 			break
 		}
 	}
-	z.Context.Conditions |= f.Context.Conditions
-	return ctx.Set(z, f)
+	z.Context.Conditions |= f.Context.Conditions | C.Context.Conditions | D.Context.Conditions
+	return c.Set(z, f)
 }
 
 /*

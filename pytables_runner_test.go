@@ -77,6 +77,7 @@ func TestPythonSpecialResults(t *testing.T) {
 	}{
 		{"NaN42", "NaN42", true},
 		{"NaN42", "NaN41", false},
+		{"NaN20", "NaN", false},
 		{"-NaN42", "NaN42", false},
 		{"sNaN42", "NaN42", false},
 		{"Inf", "NaN", false},
@@ -84,7 +85,7 @@ func TestPythonSpecialResults(t *testing.T) {
 	} {
 		got, _ := pyNumber(tt.got)
 		want, _ := pyNumber(tt.want)
-		if pyValueEqual(got, want, true) != tt.match {
+		if pyValueEqual(got, want) != tt.match {
 			t.Errorf("%s and %s: want match = %t", tt.got, tt.want, tt.match)
 		}
 	}
