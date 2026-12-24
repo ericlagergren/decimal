@@ -114,7 +114,6 @@ type formatter struct {
 	sign  byte  // leading '+' or ' ' flag
 	fixed bool  // prec was derived from a number of places after the radix
 	prec  int   // total precision
-	width int   // min width
 	n     int64 // cumulative number of bytes written to w
 }
 
@@ -171,14 +170,11 @@ func (f *formatter) format(x *Big, format format, e byte) {
 		return
 	}
 
-	if x.isZero() && o == Go {
-		// Go mode prints zeros different than GDA.
-		if f.width == noWidth {
-			f.WriteByte('0')
-		} else {
-			f.WriteString("0.")
-			io.CopyN(f, zeroReader{}, int64(f.width))
-		}
+	if x.isZero() && o == Go && !f.fixed {
+		// Go mode omits the sign and exponent of zero. An explicit
+		// number of places after the radix still applies.
+		f.writeSign(false)
+		f.WriteByte('0')
 		return
 	}
 
