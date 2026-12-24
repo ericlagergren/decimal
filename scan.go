@@ -83,10 +83,19 @@ func (z *Big) scan(r io.ByteScanner) error {
 	// Exponent
 	if err := z.scanExponent(r); err != nil && err != io.EOF {
 		switch err {
-		case Underflow:
-			z.xflow(MinScale, false, neg)
-		case Overflow:
-			z.xflow(MinScale, true, neg)
+		case Underflow, Overflow:
+			if z.isZero() {
+				// Zero has no magnitude to overflow. Only its exponent
+				// is out of range.
+				exp := MaxScale
+				if err == Underflow {
+					exp = MinScale
+				}
+				z.setZero(0, exp).SetSignbit(neg)
+				z.Context.Conditions |= Clamped
+				return nil
+			}
+			z.xflow(MinScale, err == Overflow, neg)
 		case ConversionSyntax:
 			z.conversionSyntax()
 		default:
@@ -348,8 +357,10 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		max++ // -math.MinInt
 	}
 
+	// Read all the digits even if they are out of range, since anything
+	// after them is still a syntax error.
 	var exp uint64
-	digits := 0
+	digits, tooBig := 0, false
 	for {
 		ch, err := r.ReadByte()
 		if err != nil {
@@ -361,30 +372,23 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		if ch < '0' || ch > '9' {
 			return ConversionSyntax
 		}
-		d := ch - '0'
-		if d >= 10 {
-			return ConversionSyntax
+		d := uint64(ch - '0')
+		if tooBig = tooBig || exp > (max-d)/10; !tooBig {
+			exp = exp*10 + d
 		}
-		const cutoff = math.MaxUint64/10 + 1
-		if exp >= cutoff {
-			return ConversionSyntax
-		}
-		exp *= 10
-
-		v := exp + uint64(d)
-		if v < exp || v > max {
-			if neg {
-				return Underflow
-			}
-			return Overflow
-		}
-		exp = v
 		digits++
 	}
 
 	// "1e+" and "1e-" have a sign and no digits.
 	if digits == 0 {
 		return ConversionSyntax
+	}
+
+	if tooBig {
+		if neg {
+			return Underflow
+		}
+		return Overflow
 	}
 
 	// z.exp is at most zero here: it only holds the number of digits
