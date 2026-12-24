@@ -78,10 +78,15 @@ type SplitFunc func(n uint64) *Big
 //     S = Σ   -------------------
 //         n=0  b(n)q(0) ... q(n)
 //
-// It should only be used when the number of terms is known ahead of time. If
-// start is not in [start, stop) or stop is not in (start, stop], BinarySplit
-// will panic.
+// Use BinarySplit when the number of terms is known ahead of time.
+// It panics if start >= stop.
 func BinarySplit(z *Big, ctx Context, start, stop uint64, A, P, B, Q SplitFunc) *Big {
+	return ctx.BinarySplit(z, start, stop, A, P, B, Q)
+}
+
+// BinarySplit evaluates the terms in [start, stop) under ctx and returns z.
+// See the package function BinarySplit for the series and range requirements.
+func (ctx Context) BinarySplit(z *Big, start, stop uint64, A, P, B, Q SplitFunc) *Big {
 	switch {
 	case stop == start:
 		panic("math: the start and stop of BinarySplit cannot be not be the same")
@@ -89,21 +94,35 @@ func BinarySplit(z *Big, ctx Context, start, stop uint64, A, P, B, Q SplitFunc) 
 		panic("math: the stop of BinarySplit must be larger than the start")
 	}
 
+	if z.invalidContext(ctx) {
+		return z
+	}
 	state := newState()
 	state.calculate(ctx, start, stop, A, P, B, Q)
 	return state.term(z, ctx)
 }
 
-// BinarySplitDynamic sets z to the result of the binary splitting formula. It
-// should be used when the number of terms is not known ahead of time. For more
-// information, See BinarySplit.
+// BinarySplitDynamic returns a new Big containing the result of BinarySplit
+// when the number of terms is unknown. See Context.BinarySplitDynamic.
 func BinarySplitDynamic(ctx Context, A, P, B, Q SplitFunc) *Big {
-	// TODO(eric): get a handle on this function's memory usage.
+	return ctx.BinarySplitDynamic(new(Big), A, P, B, Q)
+}
 
-	// BinarySplitDynamic does not take a receiver since binary splitting uses
-	// too much memory for a receiver to be useful. It's also difficult to keep
-	// track of the receiver.
+// BinarySplitDynamic sets z to the result of the series described by
+// BinarySplit, estimating the required number of terms from ctx's precision.
+// The series must converge. The callbacks may read z until the last term.
+func (ctx Context) BinarySplitDynamic(z *Big, A, P, B, Q SplitFunc) *Big {
+	if z.invalidContext(ctx) {
+		return z
+	}
+	// Keep z available to the callbacks until the computation is complete.
+	// The final convergent owns its coefficient, so z can take it directly.
+	v := ctx.dup().binarySplitDynamic(A, P, B, Q)
+	z.Context.Conditions |= v.Context.Conditions
+	return z.setShared(v)
+}
 
+func (ctx Context) binarySplitDynamic(A, P, B, Q SplitFunc) *Big {
 	// For this algorithm we start with a standard 16 terms to mark the first
 	// return value's status, then we calculate the next 4 terms and mark the
 	// difference (if ZERO return as is else repeat +4 terms until at least
