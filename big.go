@@ -1892,7 +1892,13 @@ func (z *Big) UnmarshalJSON(data []byte) error {
 	// Parse into a fresh value so a preexisting ConversionSyntax flag
 	// cannot be mistaken for a failure on this input.
 	var v Big
-	if err := v.UnmarshalText(data); err != nil {
+	switch err := v.UnmarshalText(data); err {
+	case nil:
+	case io.EOF, io.ErrUnexpectedEOF:
+		// The string is complete, but it is not a number. An EOF would
+		// suggest that the JSON itself is cut short.
+		return ConversionSyntax
+	default:
 		return err
 	}
 	if v.Context.Conditions != 0 {
