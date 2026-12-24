@@ -336,36 +336,33 @@ func (c Context) Acos(z, x *Big) *Big {
 		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, 0)
 	}
 
-	if cmp1 == 0 {
-		if x.Signbit() {
-			return c.pi(z)
-		}
+	if cmp1 == 0 && !x.Signbit() {
 		return z.SetUint64(0)
 	}
-
-	if x.isZero() {
-		return c.pi2(z)
-	}
-
-	ctx := Context{Precision: c.precision() + 2*defaultExtraPrecision}
-	if x.CmpAbs(ptFive.get()) > 0 {
-		neg := x.Signbit()
-		ctx.acosNearOne(z, x)
-		if neg {
-			var pi Big
-			ctx.Sub(z, ctx.pi(&pi), z)
-		}
-		return c.finish(z)
-	}
-
-	// For |x| <= 1/2, subtracting asin(x) from pi/2 is well conditioned.
-	pi2 := ctx.pi2(getDec(ctx))
-	ctx.Sub(z, pi2, ctx.Asin(z, x))
-	putDec(pi2)
-	return c.finish(z)
+	return c.angleApprox(z, func(ctx Context, v *Big) { ctx.acos(v, x) })
 }
 
-// acosNearOne computes acos(|x|) for 1/2 < |x| < 1. The half-angle
+// acos approximates acos(x) for -1 <= x < 1.
+func (c Context) acos(z, x *Big) {
+	switch {
+	case x.isZero():
+		c.pi2(z)
+	case x.CmpAbs(ptFive.get()) > 0:
+		neg := x.Signbit()
+		c.acosNearOne(z, x)
+		if neg {
+			var pi Big
+			c.Sub(z, c.pi(&pi), z)
+		}
+	default:
+		// For |x| <= 1/2, subtracting asin(x) from pi/2 is well conditioned.
+		var pi2 Big
+		c.asin(z, x)
+		c.Sub(z, c.pi2(&pi2), z)
+	}
+}
+
+// acosNearOne computes acos(|x|) for 1/2 < |x| <= 1. The half-angle
 // identity preserves the distance to the endpoint even when x*x
 // would round to one. For y = |x|, acos(y) = 2 atan(sqrt((1-y)/(1+y))).
 func (c Context) acosNearOne(z, x *Big) {
@@ -374,8 +371,11 @@ func (c Context) acosNearOne(z, x *Big) {
 	c.Add(&den, one.get(), z)
 	c.Sub(z, one.get(), z)
 	c.Quo(z, z, &den)
+	if z.isZero() {
+		return
+	}
 	c.Sqrt(z, z)
-	c.Atan(z, z)
+	c.atan(z, z)
 	c.Mul(z, z, two.get())
 }
 
@@ -407,31 +407,32 @@ func (c Context) Asin(z, x *Big) *Big {
 		return z.setZero(x.form&signbit, 0)
 	}
 
-	ctx := Context{Precision: c.precision() + 2*defaultExtraPrecision}
-	if cmpHalf := x.CmpAbs(ptFive.get()); cmpHalf >= 0 {
+	// asin(x) = x + x**3/6 + ...
+	if digits := max(x.Precision(), c.precision()); x.adjusted() < -(digits/2 + 2) {
+		return c.nudgeAngle(z, x, digits, x.form&signbit)
+	}
+	return c.angleApprox(z, func(ctx Context, v *Big) { ctx.asin(v, x) })
+}
+
+// asin approximates asin(x) for 0 < |x| <= 1.
+func (c Context) asin(z, x *Big) {
+	if x.CmpAbs(ptFive.get()) > 0 {
+		var pi2 Big
 		neg := x.Signbit()
-		switch {
-		case cmp1 == 0:
-			ctx.pi2(z)
-		case cmpHalf == 0:
-			ctx.Quo(z, ctx.pi(z), six.get())
-		default:
-			var pi2 Big
-			ctx.acosNearOne(z, x)
-			ctx.Sub(z, ctx.pi2(&pi2), z)
-		}
-		return c.finish(z.SetSignbit(neg))
+		c.acosNearOne(z, x)
+		c.Sub(z, c.pi2(&pi2), z)
+		z.SetSignbit(neg)
+		return
 	}
 
-	// For |x| < 1/2, asin(x) = atan(x / sqrt(1 - x*x)).
+	// For |x| <= 1/2, asin(x) = atan(x / sqrt(1 - x*x)).
 	// Keep the denominator separate so z may alias x.
 	var den Big
 	den.CopyNeg(x)
-	ctx.FMA(&den, x, &den, one.get())
-	ctx.Sqrt(&den, &den)
-	ctx.Quo(z, x, &den)
-	ctx.Atan(z, z)
-	return c.finish(z)
+	c.FMA(&den, x, &den, one.get())
+	c.Sqrt(&den, &den)
+	c.Quo(z, x, &den)
+	c.atan(z, z)
 }
 
 // Atan returns the arctangent, in radians, of x.
@@ -451,22 +452,56 @@ func (c Context) Atan(z, x *Big) *Big {
 		return z
 	}
 
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
 	if x.IsInf(0) {
 		neg := x.Signbit()
-		return c.finish(ctx.pi2(z).SetSignbit(neg))
+		return c.angleApprox(z, func(ctx Context, v *Big) {
+			ctx.pi2(v).SetSignbit(neg)
+		})
 	}
 
 	if x.isZero() {
 		return z.setZero(x.form&signbit, 0)
 	}
 
-	// Apply exponent limits only to the final angle.
-	ctx.MinScale, ctx.MaxScale = 0, 0
+	// atan(x) = x - x**3/3 + ...
+	if digits := max(x.Precision(), c.precision()); x.adjusted() < -(digits/2 + 2) {
+		return c.nudgeAngle(z, x, digits, ^x.form&signbit)
+	}
+	return c.angleApprox(z, func(ctx Context, v *Big) { ctx.atan(v, x) })
+}
 
-	// Restore the sign before the single final rounding. Recursing
-	// through a rounded positive atan can create a false midpoint.
+// angleApprox sets z to the correctly rounded value of an irrational angle.
+// f evaluates it in a context without exponent limits.
+func (c Context) angleApprox(z *Big, f func(ctx Context, v *Big)) *Big {
+	if c.precision() == UnlimitedPrecision {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
+	if v := c.roundApprox(z, func(v *Big, digits int) {
+		f(Context{Precision: digits + defaultExtraPrecision}, v)
+		v.Context.Conditions |= Inexact | Rounded
+	}); v != nil {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+	}
+	return z
+}
+
+// nudgeAngle sets z to the rounded value of an angle that differs from x
+// by less than one unit in the digit after the given number of digits.
+// Only the sign of the difference matters.
+func (c Context) nudgeAngle(z, x *Big, digits int, sign form) *Big {
+	if c.precision() == UnlimitedPrecision {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
+	delta := New(1, digits+2-x.adjusted())
+	z.form = c.add(z, x, x.form, delta, sign)
+	return c.finishAngle(z)
+}
+
+// atan approximates atan(x) for a finite nonzero x.
+func (c Context) atan(z, x *Big) *Big {
+	ctx := Context{Precision: c.precision() + defaultExtraPrecision}
+
+	// Work with |x| and restore the sign at the end.
 	neg := x.Signbit()
 	if neg {
 		x = z.CopyNeg(x)
@@ -692,20 +727,49 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 		ctx.atan2Specials(z, x, y)
 		z.form |= sb
 	default:
-		// The quotient may overwrite either operand.
-		xneg, yneg := x.Signbit(), y.Signbit()
-		ctx.Atan(z, ctx.Quo(z, y, x))
-		if xneg {
-			pi := ctx.pi(getDec(ctx))
-			if !yneg {
-				ctx.Add(z, z, pi)
-			} else {
-				ctx.Sub(z, z, pi)
-			}
-			putDec(pi)
-		}
+		return c.atan2(z, y, x)
 	}
 	return c.finish(z)
+}
+
+// atan2 sets z to the correctly rounded angle for finite nonzero operands.
+func (c Context) atan2(z, y, x *Big) *Big {
+	// The difference of two arbitrary exponents may not fit in an int.
+	limit := func(e int) int { return max(-cst.MaxScaleInf, min(e, cst.MaxScaleInf)) }
+	gap := limit(y.adjusted()) - limit(x.adjusted())
+	ysign := y.form & signbit
+
+	// Near the positive x axis the angle can be arbitrarily close to y/x,
+	// which can be arbitrarily close to zero. The quotient of two integers
+	// cannot be so close to a decimal of limited length, however. Enough
+	// digits separate it from every rounding boundary.
+	digits := c.precision() + x.Precision() + y.Precision() + 5
+	if !x.Signbit() && gap < -(digits/2+3) {
+		var q Big
+		if gap < c.etiny()-5 {
+			q.setTriple(1, ysign, c.etiny()-5) // just as far below half a unit
+		} else {
+			Context{Precision: digits}.Quo(&q, y, x)
+		}
+		return c.nudgeAngle(z, &q, digits, ysign^signbit)
+	}
+
+	return c.angleApprox(z, func(ctx Context, v *Big) {
+		switch {
+		case gap > ctx.Precision:
+			ctx.pi2(v) // the angle to the y axis is negligible
+		case gap < -ctx.Precision && x.Signbit():
+			ctx.pi(v) // the angle to the negative x axis is negligible
+		default:
+			var q Big
+			ctx.Quo(&q, y, x)
+			ctx.atan(v, q.SetSignbit(false))
+			if x.Signbit() {
+				ctx.Sub(v, ctx.pi(&q), v)
+			}
+		}
+		v.form |= ysign
+	})
 }
 
 // atan2Specials handles atan2 special cases.
