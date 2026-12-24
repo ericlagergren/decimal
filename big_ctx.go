@@ -3529,12 +3529,69 @@ func (c Context) Set(z, x *Big) *Big {
 	if x == nil {
 		return c.invalidOperand(z)
 	}
+	if z.invalidContext(c) {
+		return z
+	}
 	return c.finish(z.Copy(x))
 }
 
-// SetRat sets z to to the possibly rounded value of x and
+// SetBigMantScale sets z to value × 10**(-scale), then applies c as in Set.
+// Use Big.SetBigMantScale for an exact conversion.
+func (c Context) SetBigMantScale(z *Big, value *big.Int, scale int) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(z.SetBigMantScale(value, limitScale(scale)))
+}
+
+// SetFloat sets z to the exact value of x, then applies c as in Set.
+// Use Big.SetFloat for an exact conversion.
+func (c Context) SetFloat(z *Big, x *big.Float) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(c.OperatingMode.setFloat(z, x))
+}
+
+// SetFloat64 sets z to the exact binary value of x, then applies c as in Set.
+// Use Big.SetFloat64 for an exact conversion.
+func (c Context) SetFloat64(z *Big, x float64) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(c.OperatingMode.setFloat64(z, x))
+}
+
+// SetMantScale sets z to value × 10**(-scale), then applies c as in Set.
+// Use Big.SetMantScale for an exact conversion.
+func (c Context) SetMantScale(z *Big, value int64, scale int) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(z.SetMantScale(value, limitScale(scale)))
+}
+
+// SetUint64 sets z to x, then applies c as in Set.
+// Use Big.SetUint64 for an exact conversion.
+func (c Context) SetUint64(z *Big, x uint64) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
+	return c.finish(z.SetUint64(x))
+}
+
+// limitScale keeps the exponent of a coefficient away from the limits of an
+// int. Scales beyond MaxScaleInf overflow or underflow in every context.
+func limitScale(scale int) int {
+	return max(-cst.MaxScaleInf, min(scale, cst.MaxScaleInf))
+}
+
+// SetRat sets z to the possibly rounded value of x and
 // returns z.
 func (c Context) SetRat(z *Big, x *big.Rat) *Big {
+	if z.invalidContext(c) {
+		return z
+	}
 	if x.IsInt() {
 		return c.finish(z.SetBigMantScale(x.Num(), 0))
 	}
@@ -3551,7 +3608,13 @@ func (c Context) SetRat(z *Big, x *big.Rat) *Big {
 // must use NaN or sNaN and its payload, excluding leading zeros,
 // must fit the context precision (one fewer digit with Clamp).
 // Otherwise ConversionSyntax is set.
+//
+// As with Big.SetString, the boolean reports library errors only. An
+// invalid context gives a NaN with InvalidContext and true.
 func (c Context) SetString(z *Big, s string) (*Big, bool) {
+	if z.invalidContext(c) {
+		return z, true
+	}
 	// Both GDA modes use the same literal grammar and payload limits.
 	if c.OperatingMode == GDAWithDiagnostics {
 		c.OperatingMode = GDA

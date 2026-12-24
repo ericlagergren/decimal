@@ -17,9 +17,8 @@
 // the ``fmt'' package. (Also included: ``fmt.Scanner'', ``fmt.Stringer'',
 // ``encoding.TextUnmarshaler'', and ``encoding.TextMarshaler''.)
 //
-// It allows users to specific explicit contexts for arithmetic operations, but
-// doesn't require it. It provides access to NaN payloads and is more lenient
-// when parsing a decimal from a string than the GDA specification requires.
+// Decimal provides access to NaN payloads, and Big.SetString is more lenient
+// than the GDA specification requires. Context.SetString is not.
 //
 // API interfaces have been changed slightly to work more seamlessly with
 // existing Go programs. For example, many ``Quantize'' implementations require
@@ -31,6 +30,20 @@
 // To retain historical operation codes in generated NaNs, set the
 // context's OperatingMode to GDAWithDiagnostics. Both modes propagate
 // numeric payloads supplied by NaN operands. Go mode panics on NaNs.
+//
+// Choosing a context
+//
+// Arithmetic methods on Big use the destination's context. For example,
+// z.Add(x, y) is equivalent to z.Context.Add(z, x, y). To apply different
+// settings for one operation, call c.Add(z, x, y). The result and any
+// raised conditions go to z. Its precision, mode, and traps stay unchanged.
+// Use WithContext(c) when subsequent operations should use c too.
+//
+// Big.SetString, Big.SetFloat64 and Big.SetMantScale preserve the input
+// value without rounding to the destination precision. Their Context
+// counterparts apply the same precision and exponent rules as Context.Set.
+// Use Big.Copy to preserve a decimal's representation, including trailing
+// zeros. Big.Set can round even when the source and destination coincide.
 //
 // Goals
 //
