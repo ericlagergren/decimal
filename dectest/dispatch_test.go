@@ -12,11 +12,11 @@ func TestFixtureModes(t *testing.T) {
 	if !s.Scan() || s.Case().Mode != AwayFromZero {
 		t.Errorf("up: expected away from zero, scanner error %v", s.Err())
 	}
-	if !s.Scan() || skipReason(s.Case(), false) == "" {
-		t.Errorf("unexpected support for 05up, scanner error %v", s.Err())
+	if !s.Scan() || s.Case().Mode != Round05Up || skipReason(s.Case()) != "" {
+		t.Errorf("expected round-05up, scanner error %v", s.Err())
 	}
-	if skipReason(&Case{Op: OpLogB}, false) == "" {
-		t.Error("logB must not dispatch to log10")
+	if skipReason(&Case{Op: OpLogB}) != "" {
+		t.Error("logB must have its own dispatch")
 	}
 }
 

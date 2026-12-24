@@ -81,7 +81,7 @@ func TestBigLength(t *testing.T) {
 	}
 
 	// Cross the compact coefficient boundary and the uncached power path.
-	for _, exponent := range []int64{1, 19, 20, 21, 64, 2500, BigPowTabLen} {
+	for _, exponent := range []int64{1, 19, 20, 21, 64, 2500, BigPowTabLen, bigPowCacheMax} {
 		p := new(big.Int).Exp(big.NewInt(10), big.NewInt(exponent), nil)
 		for delta := int64(-1); delta <= 1; delta++ {
 			x := new(big.Int).Add(p, big.NewInt(delta))

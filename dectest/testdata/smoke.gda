@@ -65,3 +65,8 @@ core045 apply -1.231 -> -1.24 Inexact Rounded
 core046 divide 1 6 -> 0.167 Inexact Rounded
 core047 multiply -0.00 3.0 -> -0.000
 core048 remainder 7 -3 -> 1
+rounding: 05up
+core049 apply 1.20001 -> 1.21 Inexact Rounded
+core050 apply -1.25001 -> -1.26 Inexact Rounded
+core051 apply 1.2499 -> 1.24 Inexact Rounded
+core052 apply 1.25000 -> 1.25 Rounded

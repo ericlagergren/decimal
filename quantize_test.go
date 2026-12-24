@@ -50,15 +50,21 @@ func TestQuantizeInvalidCarry(t *testing.T) {
 		{"999.9", 0, 5, quantminmax}, // Carry exceeds Emax.
 		{"1E+3", 0, 5, quantminmax},  // Already exceeds Emax.
 	} {
-		c := Context{Precision: tc.precision, MinScale: -2, MaxScale: 2}
-		z, ok := new(Big).SetString(tc.input)
-		if !ok || !z.IsFinite() {
-			t.Fatal(tc.input)
-		}
-		z.Context.Conditions = Clamped
-		c.Quantize(z, tc.scale)
-		if !z.IsNaN(1) || z.Payload() != tc.payload || z.Context.Conditions != Clamped|InvalidOperation {
-			t.Errorf("Quantize(%s, %d) = %s (%s, %v), want quiet NaN (%s, %v)", tc.input, tc.scale, z, z.Context.Conditions, z.Payload(), Clamped|InvalidOperation, tc.payload)
+		for _, mode := range []OperatingMode{GDA, GDAWithDiagnostics} {
+			c := Context{Precision: tc.precision, MinScale: -2, MaxScale: 2, OperatingMode: mode}
+			z, ok := new(Big).SetString(tc.input)
+			if !ok || !z.IsFinite() {
+				t.Fatal(tc.input)
+			}
+			z.Context.Conditions = Clamped
+			c.Quantize(z, tc.scale)
+			var want Payload
+			if mode == GDAWithDiagnostics {
+				want = tc.payload
+			}
+			if !z.IsNaN(1) || z.Signbit() || z.Payload() != want || z.Context.Conditions != Clamped|InvalidOperation {
+				t.Errorf("%v Quantize(%s, %d) = %s (%v), want quiet NaN with payload %d", mode, tc.input, tc.scale, z, z.Context.Conditions, want)
+			}
 		}
 	}
 }

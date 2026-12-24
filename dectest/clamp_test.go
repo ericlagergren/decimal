@@ -1,38 +1,34 @@
 package dectest
 
 import (
+	"strings"
 	"testing"
-
-	. "github.com/ericlagergren/decimal"
 )
 
 func TestClampCoverage(t *testing.T) {
-	// With precision 3 and Emax 5, Etop is 3. Etiny is -7.
-	for _, tc := range []struct {
-		x, y, want string
-		flags      Condition
-		check      bool
-	}{
-		{"1.0", "2", "3.0", 0, true},
-		{"1.23", "0.004", "1.23", Inexact | Rounded, true},
-		{"1E-7", "1E-7", "2E-7", Subnormal, true},
-		{"1E+3", "-999", "1", 0, true},
-		{"1E+3", "1E+3", "2E+3", 0, false},
-		{"1E+4", "1", "1", 0, false},
-		{"1E-8", "1", "1", 0, false},
-		{"1.234", "1", "2.23", Inexact | Rounded, false},
-		{"NaN", "1", "NaN", 0, false},
-		{"1", "1", "Infinity", Overflow, false},
-		{"1", "1", "2", Clamped, false},
-	} {
-		c := &Case{Op: OpAdd, Clamp: true, MaxScale: 5, MinScale: -5, Prec: 3,
-			Inputs: []Data{Data(tc.x), Data(tc.y)}, Output: Data(tc.want), Conditions: tc.flags}
-		if reason := skipReason(c, false); (reason == "") != tc.check {
-			t.Errorf("%v: skip reason %q", c, reason)
-		} else if tc.check {
-			if err := evaluate(c); err != nil {
-				t.Errorf("%v: %v", c, err)
-			}
-		}
+	const input = `precision: 3
+rounding: half_even
+maxexponent: 5
+minexponent: -5
+clamp: 1
+clp001 add 1.0 2 -> 3.0
+clp002 add 1.23 0.004 -> 1.23 Inexact Rounded
+clp003 add 1E-7 1E-7 -> 2E-7 Subnormal
+clp004 add 1E+3 -999 -> 1
+clp005 add 1E+3 1E+3 -> 2E+3
+clp006 apply 1E+4 -> 1.0E+4 Clamped
+clp007 apply -0E+9 -> -0E+3 Clamped
+clp008 apply 1E+6 -> Infinity Overflow Inexact Rounded
+clp009 squareroot 1E+10 -> 1.00E+5 Clamped
+clp010 add NaN123 3 -> NaN23
+clp011 toSci NaN123 -> NaN Conversion_syntax
+clp012 quantize 1E+5 1E+5 -> 1.00E+5 Clamped
+clp013 reduce 1.00E+5 -> 1.00E+5
+clamp: 0
+clp014 apply 1E+4 -> 1E+4
+`
+	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) { t.Errorf("%s: %v", c.ID, err) })
+	if err != nil || totals.checked != 14 || totals.failed != 0 || totals.skipped != 0 {
+		t.Fatalf("counts=%+v err=%v", totals, err)
 	}
 }

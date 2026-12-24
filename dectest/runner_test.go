@@ -50,7 +50,7 @@ addx008 add 1 2 -> 3
 `
 	var ids []string
 	totals, err := run(strings.NewReader(input), false, func(c *Case, err error) { ids = append(ids, c.ID) })
-	if err != nil || totals.checked != 6 || totals.failed != 3 || totals.skipped != 2 || totals.reasons["05up"] != 1 || totals.reasons["OpLogB"] != 1 || strings.Join(ids, ",") != "addx001,divx003,addx005" {
+	if err != nil || totals.checked != 8 || totals.failed != 3 || totals.skipped != 0 || strings.Join(ids, ",") != "addx001,divx003,addx005" {
 		t.Fatalf("counts=%+v, ids=%v, err=%v", totals, ids, err)
 	}
 }

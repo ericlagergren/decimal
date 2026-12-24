@@ -155,8 +155,10 @@ func (s *Scanner) directive(key, value string) error {
 		s.defaults.Prec = n
 	case "maxexponent:":
 		s.defaults.MaxScale = n
+		s.defaults.zeroMax = n == 0
 	case "minexponent:":
 		s.defaults.MinScale = n
+		s.defaults.zeroMin = n == 0
 	case "clamp:":
 		if n != 0 && n != 1 {
 			return fmt.Errorf("invalid clamp %d", n)

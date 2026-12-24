@@ -4,10 +4,18 @@ import (
 	"bytes"
 	"io"
 	"math"
+	"strconv"
 
 	"github.com/ericlagergren/decimal/internal/arith"
 	"github.com/ericlagergren/decimal/internal/c"
 )
+
+// Discard any partial coefficient or diagnostic accumulated before the
+// syntax error. Otherwise those digits become a spurious NaN payload.
+func (z *Big) conversionSyntax() {
+	z.SetNaN(false)
+	z.Context.Conditions |= ConversionSyntax
+}
 
 func (z *Big) scan(r io.ByteScanner) error {
 	if debug {
@@ -44,8 +52,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 	if err != nil {
 		switch err {
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -66,8 +73,7 @@ func (z *Big) scan(r io.ByteScanner) error {
 			z.form = qnan
 			return io.ErrUnexpectedEOF
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -77,13 +83,21 @@ func (z *Big) scan(r io.ByteScanner) error {
 	// Exponent
 	if err := z.scanExponent(r); err != nil && err != io.EOF {
 		switch err {
-		case Underflow:
-			z.xflow(MinScale, false, neg)
-		case Overflow:
-			z.xflow(MinScale, true, neg)
+		case Underflow, Overflow:
+			if z.isZero() {
+				// Zero has no magnitude to overflow. Only its exponent
+				// is out of range.
+				exp := MaxScale
+				if err == Underflow {
+					exp = MinScale
+				}
+				z.setZero(0, exp).SetSignbit(neg)
+				z.Context.Conditions |= Clamped
+				return nil
+			}
+			z.xflow(MinScale, err == Overflow, neg)
 		case ConversionSyntax:
-			z.form = qnan
-			z.Context.Conditions |= ConversionSyntax
+			z.conversionSyntax()
 		default:
 			return err
 		}
@@ -152,7 +166,10 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 		}
 	}
 
-	// Parse payload
+	// Keep compact diagnostics allocation-free. On overflow collect the
+	// remaining digits for a single conversion, just as for a coefficient.
+	var payload uint64
+	var wide []byte
 	for {
 		ch, err := r.ReadByte()
 		if err != nil {
@@ -164,21 +181,24 @@ func (z *Big) scanForm(r io.ByteScanner) (form, error) {
 		if ch < '0' || ch > '9' {
 			return 0, ConversionSyntax
 		}
-		d := ch - '0'
-		if d >= 10 {
-			return 0, ConversionSyntax
+		d := uint64(ch - '0')
+		if wide == nil && payload <= (math.MaxUint64-d)/10 {
+			payload = payload*10 + d
+			continue
 		}
-		const cutoff = math.MaxUint64/10 + 1
-		if z.compact >= cutoff {
-			return 0, ConversionSyntax
+		if wide == nil {
+			wide = strconv.AppendUint(nil, payload, 10)
 		}
-		z.compact *= 10
-
-		if z.compact+uint64(d) < z.compact {
-			return 0, ConversionSyntax
-		}
-		z.compact += uint64(d)
+		wide = append(wide, ch)
 	}
+	if wide != nil {
+		z.unscaled.SetString(string(wide), 10)
+		payload = c.Inflated
+	} else if payload == c.Inflated {
+		// MaxUint64 is itself a valid diagnostic.
+		z.unscaled.SetUint64(payload)
+	}
+	z.compact = payload
 
 	if signal {
 		return snan, nil
@@ -275,6 +295,11 @@ Loop:
 		}
 	}
 
+	// A lone "." has no digits. The numeric grammar requires at least one.
+	if len(buf) == 0 {
+		return ConversionSyntax
+	}
+
 	if big || z.compact == c.Inflated {
 		// Overflow implies at least one nonzero digit. Count the digits
 		// directly instead of constructing a power of ten in BigLength.
@@ -311,6 +336,10 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 
 	ch, err = r.ReadByte()
 	if err != nil {
+		if err == io.EOF {
+			// "1e" has an exponent mark and no digits.
+			return ConversionSyntax
+		}
 		return err
 	}
 	var neg bool
@@ -328,7 +357,10 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		max++ // -math.MinInt
 	}
 
+	// Read all the digits even if they are out of range, since anything
+	// after them is still a syntax error.
 	var exp uint64
+	digits, tooBig := 0, false
 	for {
 		ch, err := r.ReadByte()
 		if err != nil {
@@ -340,29 +372,37 @@ func (z *Big) scanExponent(r io.ByteScanner) error {
 		if ch < '0' || ch > '9' {
 			return ConversionSyntax
 		}
-		d := ch - '0'
-		if d >= 10 {
-			return ConversionSyntax
+		d := uint64(ch - '0')
+		if tooBig = tooBig || exp > (max-d)/10; !tooBig {
+			exp = exp*10 + d
 		}
-		const cutoff = math.MaxUint64/10 + 1
-		if exp >= cutoff {
-			return ConversionSyntax
-		}
-		exp *= 10
-
-		v := exp + uint64(d)
-		if v < exp || v > max {
-			if neg {
-				return Underflow
-			}
-			return Overflow
-		}
-		exp = v
+		digits++
 	}
 
+	// "1e+" and "1e-" have a sign and no digits.
+	if digits == 0 {
+		return ConversionSyntax
+	}
+
+	if tooBig {
+		if neg {
+			return Underflow
+		}
+		return Overflow
+	}
+
+	// z.exp is at most zero here: it only holds the number of digits
+	// after the radix point. Make sure that applying the exponent
+	// leaves both z.exp and the adjusted exponent representable.
 	if neg {
+		if exp > uint64(arith.MaxInt)+1-uint64(-z.exp) {
+			return Underflow
+		}
 		z.exp -= int(exp)
 	} else {
+		if exp > uint64(arith.MaxInt)+uint64(-z.exp)-uint64(z.precision-1) {
+			return Overflow
+		}
 		z.exp += int(exp)
 	}
 	return nil
