@@ -1144,12 +1144,14 @@ func (x *Big) Mantissa() (uint64, bool) {
 }
 
 // MarshalText implements encoding.TextMarshaler.
-func (x *Big) MarshalText() ([]byte, error) {
+//
+// Its receiver is a value so that encoding/json and encoding/xml also find it
+// for a Big that is not a pointer, such as a struct field or a map element.
+// They encode a nil *Big themselves, but calling MarshalText on one panics.
+func (v Big) MarshalText() ([]byte, error) {
+	x := &v
 	if debug {
 		x.validate()
-	}
-	if x == nil {
-		return []byte("<nil>"), nil
 	}
 	var (
 		b = new(bytes.Buffer)
