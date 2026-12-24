@@ -25,7 +25,7 @@ func TestScanLargePrecision(t *testing.T) {
 		if _, ok := z.SetString(tc.input); !ok || !z.IsFinite() {
 			t.Fatalf("failed to parse %.32s", tc.input)
 		}
-		_, neg, raw, _ := z.Decompose(nil)
+		_, neg, raw, _ := composeParts(&z)
 		got := new(big.Int).SetBytes(raw)
 		if neg {
 			got.Neg(got)

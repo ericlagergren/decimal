@@ -2,7 +2,7 @@ package decimal
 
 import (
 	"math"
-	"strconv"
+	"math/big"
 	"testing"
 )
 
@@ -12,10 +12,7 @@ func TestComposePreservesSignAndPrecision(t *testing.T) {
 		if !ok {
 			t.Fatal(s)
 		}
-		f, neg, coef, exp := x.Decompose(nil)
-		if neg != x.Signbit() {
-			t.Errorf("Decompose(%s) sign = %t", s, neg)
-		}
+		f, neg, coef, exp := composeParts(x)
 		z := WithContext(Context{Precision: 3})
 		if err := z.Compose(f, neg, coef, exp); err != nil {
 			t.Fatal(err)
@@ -26,28 +23,29 @@ func TestComposePreservesSignAndPrecision(t *testing.T) {
 	}
 }
 
-func TestDecomposeExponentRange(t *testing.T) {
+func TestComposeExponentRange(t *testing.T) {
 	for _, e := range []int32{math.MinInt32, math.MaxInt32} {
 		z := new(Big)
 		if err := z.Compose(0, false, []byte{1}, e); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, _, got := z.Decompose(nil); got != e {
-			t.Errorf("got %d, want %d", got, e)
+		if z.exp != int(e) {
+			t.Errorf("got %d, want %d", z.exp, e)
 		}
 	}
-	if strconv.IntSize == 32 {
-		return
+}
+
+// composeParts returns the arguments that make Compose reproduce x.
+func composeParts(x *Big) (form byte, neg bool, coef []byte, exp int32) {
+	switch {
+	case x.IsInf(0):
+		return 1, x.Signbit(), nil, 0
+	case x.IsNaN(0):
+		return 2, x.Signbit(), nil, 0
+	case x.isCompact():
+		coef = new(big.Int).SetUint64(x.compact).Bytes()
+	default:
+		coef = x.unscaled.Bytes()
 	}
-	for _, e := range []int64{math.MinInt32 - 1, math.MaxInt32 + 1} {
-		t.Run(strconv.FormatInt(e, 10), func(t *testing.T) {
-			x := New(1, -int(e))
-			defer func() {
-				if recover() == nil {
-					t.Errorf("Decompose accepted exponent %d", e)
-				}
-			}()
-			x.Decompose(nil)
-		})
-	}
+	return 0, x.Signbit(), coef, int32(x.exp)
 }

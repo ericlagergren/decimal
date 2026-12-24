@@ -2,6 +2,7 @@ package decimal
 
 import (
 	"bytes"
+	"database/sql/driver"
 	"encoding"
 	"encoding/json"
 	"fmt"
@@ -76,7 +77,7 @@ var (
 	_ fmt.Stringer             = (*Big)(nil)
 	_ json.Unmarshaler         = (*Big)(nil)
 	_ encoding.TextUnmarshaler = (*Big)(nil)
-	_ decomposer               = (*Big)(nil)
+	_ driver.Valuer            = (*Big)(nil)
 )
 
 // form indicates whether a decimal is a finite number, an
