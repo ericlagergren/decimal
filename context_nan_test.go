@@ -15,6 +15,8 @@ func TestNaNOperatingMode(t *testing.T) {
 			c.Precision = UnlimitedPrecision
 			c.Quo(z, New(1, 0), New(1000000000000000003, 0))
 		}},
+		{"HypotNil", func(c Context, z *Big) { c.Hypot(z, New(1, 0), nil) }},
+		{"Atan2Nil", func(c Context, z *Big) { c.Atan2(z, New(1, 0), nil) }},
 		{"Sin", func(c Context, z *Big) { c.Sin(z, new(Big).SetInf(false)) }},
 		{"Sqrt", func(c Context, z *Big) { c.Sqrt(z, New(-1, 0)) }},
 		{"Log", func(c Context, z *Big) { c.Log(z, New(-1, 0)) }},

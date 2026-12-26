@@ -22,6 +22,7 @@ func TestHypotRange(t *testing.T) {
 		{up, "3", "0.001", "3.01", rounded},
 		{ceiling, "-0.001", "3", "3.01", rounded},
 		{up, "3", "4", "5", 0},
+		{Context{Precision: 3, MaxScale: 1, Clamp: true}, "3", "4", "5.0", Clamped},
 		{narrow, "0.603", "0.804", "1.00", rounded},
 		{narrow, "0.603", "0.80400000000000000000001", "1.01", rounded},
 		{narrow, "1.005", "1e-50", "1.01", rounded},

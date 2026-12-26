@@ -38,3 +38,41 @@ func TestExpDirectedLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestExpDirectedBoundaries(t *testing.T) {
+	// The inputs are just below ln(2) and just above ln(10).
+	for _, tc := range []struct {
+		x, down, up string
+	}{
+		{"0.69314718", "1.9", "2.0"},
+		{"2.302585093", "10", "11"},
+	} {
+		for mode, want := range map[RoundingMode]string{
+			ToZero: tc.down, ToNegativeInf: tc.down,
+			AwayFromZero: tc.up, ToPositiveInf: tc.up,
+		} {
+			c := Context{Precision: 2, RoundingMode: mode, OperatingMode: Go}
+			for _, alias := range []bool{false, true} {
+				x, _ := new(Big).SetString(tc.x)
+				z := new(Big)
+				if alias {
+					z = x
+				}
+				z.Context.Conditions = Clamped
+				c.Exp(z, x)
+				if z.String() != want || z.Context.Conditions != Clamped|Inexact|Rounded {
+					t.Errorf("Exp(%s) %v alias=%t = %s (%v), want %s", tc.x, mode, alias, z, z.Context.Conditions, want)
+				}
+			}
+		}
+	}
+}
+
+func TestExpRoundsToMinimumNormal(t *testing.T) {
+	c := Context{Precision: 3, MinScaleSet: true, Traps: Underflow}
+	z := WithContext(c)
+	c.Exp(z, New(-1, 5))
+	if z.String() != "1.00" || z.Context.Conditions != Subnormal|Underflow|Inexact|Rounded || z.Context.Err() != Underflow {
+		t.Errorf("Exp(-0.00001) = %s (%v), want 1.00 with trapped underflow", z, z.Context.Conditions)
+	}
+}

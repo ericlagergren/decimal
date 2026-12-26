@@ -708,6 +708,9 @@ func (c Context) getAtanQ(x2p1 *Big) SplitFunc {
 //     Atan2(y >= 0, x < 0) = Atan(y/x) + pi
 //     Atan2(y < 0, x < 0)  = Atan(y/x) - pi
 func (c Context) Atan2(z, y, x *Big) *Big {
+	if y == nil || x == nil {
+		return c.invalidOperand(z)
+	}
 	if debug {
 		x.validate()
 		y.validate()
@@ -993,6 +996,10 @@ func (c Context) exp(z, x *Big) *Big {
 		// A nonzero argument places exp(x) strictly on one side of
 		// one, even when the nearest result is indistinguishable.
 		if x.Signbit() {
+			// The exact result is below one even if it rounds up to one.
+			if c.emin() == 0 {
+				z.Context.Conditions |= Subnormal | Underflow
+			}
 			if !c.RoundingMode.needsInc(9, 1, true) {
 				maxfor(&z.unscaled, c.Precision, +1)
 				return z.SetBigMantScale(&z.unscaled, c.Precision)
@@ -1033,11 +1040,11 @@ func (c Context) exp(z, x *Big) *Big {
 		z.Copy(x)
 		z.exp -= t
 		work.expLarge(z, t)
-		if !c.expNearMidpoint(z, work.Precision) {
+		if !c.expNeedsRefinement(z, work.Precision) {
 			return z
 		}
 
-		// exp(x) for nonzero decimal x cannot be an exact midpoint.
+		// For nonzero decimal x, exp(x) cannot lie on a decimal rounding boundary.
 		// Double the guard budget until the rounding decision is stable.
 		extra := work.Precision - c.Precision + 8
 		if work.Precision > MaxPrecision-extra-t-8 {
@@ -1048,15 +1055,11 @@ func (c Context) exp(z, x *Big) *Big {
 	}
 }
 
-// expNearMidpoint probes the sensitivity to error in the last working
-// digits. expLarge keeps eight guard digits in addition to the t digits
-// allowed for amplification by 10^t. This is a heuristic for detecting ambiguous rounding.
-func (c Context) expNearMidpoint(z *Big, prec int) bool {
-	switch c.RoundingMode {
-	case ToNearestEven, ToNearestAway, ToNearestTowardZero:
-	default:
-		return false
-	}
+// expNeedsRefinement checks whether perturbing the approximation can
+// change the rounded result. For directed modes the boundary is a
+// representable number. For nearest modes it is a midpoint. Allow for
+// error in the last few of expLarge's eight guard digits.
+func (c Context) expNeedsRefinement(z *Big, prec int) bool {
 	if !z.IsFinite() || z.isZero() || z.adjusted() < c.etiny()-1 {
 		return false
 	}
@@ -1282,6 +1285,9 @@ func (c Context) FMA(z, x, y, u *Big) *Big {
 
 // Hypot sets z to Sqrt(p*p + q*q) and returns z.
 func (c Context) Hypot(z, p, q *Big) *Big {
+	if p == nil || q == nil {
+		return c.invalidOperand(z)
+	}
 	if c.CheckNaNs(z, p, q) {
 		return z
 	}
@@ -1397,7 +1403,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 		maxfor(&root, prec, +1)
 		exp = c.etop()
 	}
-	return z.SetBigMantScale(&root, -exp)
+	return c.fix(z.SetBigMantScale(&root, -exp))
 }
 
 // Log sets z to the natural logarithm of x and returns z.
