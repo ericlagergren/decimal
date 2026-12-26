@@ -803,33 +803,29 @@ func (x *Big) Format(s fmt.State, c rune) {
 	} else if prec == 0 && c != 'f' && c != 'F' {
 		prec = 1 // like %g in the fmt package
 	}
-	width, hasWidth := s.Width()
-	if !hasWidth {
-		width = noWidth
+	width, _ := s.Width() // zero if not set
+
+	// Estimate the length of the output. The buffer still grows if a small
+	// precision or an enormous exponent makes the estimate too low.
+	size := x.Precision() + maxOverhead
+	if hasPrec {
+		size = max(size, prec+maxOverhead)
 	}
+	if (c == 'f' || c == 'g') && -shortFormat*8 < x.exp && x.exp < shortFormat*8 {
+		size += int(arith.Abs(int64(x.exp)))
+	}
+	size = max(size, width)
 
 	var (
 		hash    = s.Flag('#')
 		dash    = s.Flag('-')
 		lpZero  = s.Flag('0') && !dash && x.IsFinite()
-		lpSpace = width != noWidth && !dash && !lpZero
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
+		b       = make([]byte, 0, size)
 		f       = formatter{prec: prec}
 		e       = x.Context.OperatingMode.exponentMarker()
 	)
-
-	// If we need to left pad then we need to first write our
-	// string into an
-	// empty buffer.
-	tmpbuf := lpZero || lpSpace
-	if tmpbuf {
-		b := new(strings.Builder)
-		b.Grow(x.Precision())
-		f.w = b
-	} else {
-		f.w = stateWrapper{s}
-	}
 
 	if plus {
 		f.sign = '+'
@@ -842,7 +838,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	const noE = 0
 	switch c {
 	case 's', 'd':
-		f.format(x, normal, e)
+		b = f.append(b, x, normal, e)
 	case 'q':
 		// The fmt package's docs specify that the '+' flag
 		// "guarantee[s] ASCII-only output for %q (%+q)"
@@ -854,11 +850,11 @@ func (x *Big) Format(s fmt.State, c rune) {
 		if hash {
 			quote = '`'
 		}
-		f.WriteByte(quote)
-		f.format(x, normal, e)
-		f.WriteByte(quote)
+		b = append(b, quote)
+		b = f.append(b, x, normal, e)
+		b = append(b, quote)
 	case 'e', 'E':
-		f.format(x, sci, byte(c))
+		b = f.append(b, x, sci, byte(c))
 	case 'f', 'F':
 		if hasPrec && x.IsFinite() {
 			// %f's precision means "number of digits after the radix"
@@ -870,24 +866,24 @@ func (x *Big) Format(s fmt.State, c rune) {
 			} else if x.Context.RoundingMode.needsInc(0, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
 				// Every significant digit is discarded, so the last
 				// retained digit is an implicit zero that rounds up.
-				f.writeSign(x.Signbit())
-				f.formatPlain([]byte{'1'}, -prec)
+				b = f.appendSign(b, x.Signbit())
+				b = appendPlain(b, []byte{'1'}, -prec)
 				break
 			} else {
 				f.prec = -prec
 			}
 		}
 
-		f.format(x, plain, noE)
+		b = f.append(b, x, plain, noE)
 	case 'g', 'G':
 		// %g's precision means "number of significant digits"
-		f.format(x, plain, noE)
+		b = f.append(b, x, plain, noE)
 
 	// Make sure we return from the following two cases.
 	case 'v':
 		// %v == %s
 		if !hash && !plus {
-			f.format(x, normal, e)
+			b = f.append(b, x, normal, e)
 			break
 		}
 
@@ -922,31 +918,22 @@ func (x *Big) Format(s fmt.State, c rune) {
 		return
 	}
 
-	var formatted string
-	if tmpbuf {
-		formatted = f.w.(*strings.Builder).String()
-	}
-
 	// Need padding out to width.
-	if f.n < int64(width) {
-		switch pad := int64(width) - f.n; {
-		case dash:
-			io.CopyN(s, spaceReader{}, pad)
-		case lpZero:
-			// Like the fmt package, put the zeros after the sign.
-			if formatted != "" && strings.IndexByte("+- ", formatted[0]) >= 0 {
-				io.WriteString(s, formatted[:1])
-				formatted = formatted[1:]
-			}
-			io.CopyN(s, zeroReader{}, pad)
-		case lpSpace:
-			io.CopyN(s, spaceReader{}, pad)
+	switch pad := width - len(b); {
+	case pad <= 0:
+	case dash:
+		b = appendRepeat(b, ' ', pad)
+	case lpZero:
+		// Like the fmt package, put the zeros after the sign.
+		signed := 0
+		if len(b) > 0 && strings.IndexByte("+- ", b[0]) >= 0 {
+			signed = 1
 		}
+		b = insertRepeat(b, signed, '0', pad)
+	default:
+		b = insertRepeat(b, 0, ' ', pad)
 	}
-
-	if tmpbuf {
-		io.WriteString(s, formatted)
-	}
+	s.Write(b)
 }
 
 // FMA sets z to (x * y) + u without any intermediate rounding.
@@ -1165,14 +1152,7 @@ func (v Big) MarshalText() ([]byte, error) {
 	if debug {
 		x.validate()
 	}
-	var (
-		b = new(bytes.Buffer)
-		f = formatter{w: b, prec: x.Precision()}
-		e = x.Context.OperatingMode.exponentMarker()
-	)
-	b.Grow(x.Precision())
-	f.format(x, normal, e)
-	return b.Bytes(), nil
+	return x.appendString(make([]byte, 0, x.Precision()+maxOverhead)), nil
 }
 
 // Max returns the greater argument, breaking numeric ties with CmpTotal.
@@ -1873,14 +1853,12 @@ func (x *Big) String() string {
 	if x == nil {
 		return "<nil>"
 	}
-	var (
-		b = new(strings.Builder)
-		f = formatter{w: b, prec: x.Precision()}
-		e = x.Context.OperatingMode.exponentMarker()
-	)
-	b.Grow(x.Precision())
-	f.format(x, normal, e)
-	return b.String()
+	var short [shortFormat]byte
+	b := short[:0]
+	if n := x.Precision() + maxOverhead; n > len(short) {
+		b = make([]byte, 0, n)
+	}
+	return string(x.appendString(b))
 }
 
 // Sub sets z to x - y and returns z.
