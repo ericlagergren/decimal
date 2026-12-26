@@ -2,6 +2,7 @@ package decimal
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 )
 
@@ -47,6 +48,16 @@ func TestScanInvalidToken(t *testing.T) {
 		x := New(42, 0)
 		if n, err := fmt.Sscan(s, x); err == nil || n != 0 || x.String() != "42" {
 			t.Errorf("Sscan(%q) = %d, %v, %s, want error and unchanged value", s, n, err, x)
+		}
+	}
+}
+
+func TestRegexpInfinity(t *testing.T) {
+	full := regexp.MustCompile("^(?:" + Regexp.String() + ")$")
+	for _, s := range []string{"Inf", "+Inf", "-inf", "Infinity", "-INFINITY", "+Infinity", "Infinfinity", "Infinit", "++Inf"} {
+		x, ok := new(Big).SetString(s)
+		if full.MatchString(s) != (ok && x.IsInf(0)) {
+			t.Errorf("Regexp and SetString disagree on %q", s)
 		}
 	}
 }

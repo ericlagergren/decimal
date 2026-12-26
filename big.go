@@ -816,7 +816,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
 		f       = formatter{prec: prec}
-		e       = sciE[x.Context.OperatingMode]
+		e       = x.Context.OperatingMode.exponentMarker()
 	)
 
 	// If we need to left pad then we need to first write our
@@ -1168,7 +1168,7 @@ func (v Big) MarshalText() ([]byte, error) {
 	var (
 		b = new(bytes.Buffer)
 		f = formatter{w: b, prec: x.Precision()}
-		e = sciE[x.Context.OperatingMode]
+		e = x.Context.OperatingMode.exponentMarker()
 	)
 	b.Grow(x.Precision())
 	f.format(x, normal, e)
@@ -1763,7 +1763,7 @@ func (z *Big) SetScale(scale int) *Big {
 
 // Regexp matches any valid string representing a decimal that
 // can be passed to SetString.
-var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|(inf(infinity)?))|([+-]?([sq]?nan\d*))`)
+var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|([+-]?inf(inity)?))|([+-]?([sq]?nan\d*))`)
 
 // SetString sets z to the value of s and returns z.
 //
@@ -1876,7 +1876,7 @@ func (x *Big) String() string {
 	var (
 		b = new(strings.Builder)
 		f = formatter{w: b, prec: x.Precision()}
-		e = sciE[x.Context.OperatingMode]
+		e = x.Context.OperatingMode.exponentMarker()
 	)
 	b.Grow(x.Precision())
 	f.format(x, normal, e)

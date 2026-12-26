@@ -33,3 +33,14 @@ func TestGoModeTraps(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidExponentBounds(t *testing.T) {
+	one := New(1, 0)
+	for _, c := range []Context{{MaxScale: -1}, {MinScale: 2}, {MinScale: 3, MaxScale: 1}} {
+		z := WithContext(Context{Traps: InvalidContext, Conditions: Rounded})
+		c.Add(z, one, one)
+		if !z.IsNaN(1) || z.Context.Conditions != Rounded|InvalidContext || z.Context.Err() != InvalidContext {
+			t.Errorf("context %+v gave %s (%v), want invalid context", c, z, z.Context.Conditions)
+		}
+	}
+}

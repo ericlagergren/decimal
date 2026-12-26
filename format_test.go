@@ -87,3 +87,20 @@ wanted: %s
 		}
 	}
 }
+
+func TestFormatInvalidOperatingMode(t *testing.T) {
+	z := WithContext(Context{OperatingMode: 255})
+	z.SetMantScale(1, -6)
+	if z.EngineeringString() != "1E+6" {
+		t.Errorf("engineering form = %q", z.EngineeringString())
+	}
+	z.Add(z, z)
+	b, err := z.MarshalText()
+	want := "NaN" + z.PayloadDigits()
+	if z.String() != want || fmt.Sprintf("%v", z) != want || string(b) != want || err != nil {
+		t.Errorf("invalid context: String %q, Format %v, MarshalText %q, %v", z.String(), z, b, err)
+	}
+	if z.Context.OperatingMode != 255 || z.Context.Conditions != InvalidContext {
+		t.Errorf("formatting changed context: %+v", z.Context)
+	}
+}
