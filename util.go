@@ -276,6 +276,11 @@ var decPool = sync.Pool{
 	},
 }
 
+// intPool holds scratch space for wide operations.
+var intPool = sync.Pool{
+	New: func() interface{} { return new([2]big.Int) },
+}
+
 func getDec(ctx Context) *Big {
 	x := decPool.Get().(*Big)
 	x.Context = ctx
