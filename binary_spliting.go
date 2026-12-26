@@ -1,7 +1,7 @@
 package decimal
 
 import (
-	"github.com/ericlagergren/decimal/internal/arith"
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
 // The binary splitting algorithm is made of four functions

@@ -3,7 +3,7 @@ package fuzz
 import (
 	"fmt"
 
-	"github.com/ericlagergren/decimal"
+	"github.com/ericlagergren/decimal/v4"
 )
 
 // Fuzz checks the canonical text round trip of every successfully parsed

@@ -1,4 +1,4 @@
-# decimal [![Test](https://github.com/ericlagergren/decimal/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ericlagergren/decimal/actions/workflows/test.yml) [![GoDoc](https://godoc.org/github.com/ericlagergren/decimal?status.svg)](https://godoc.org/github.com/ericlagergren/decimal)
+# decimal [![Test](https://github.com/ericlagergren/decimal/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ericlagergren/decimal/actions/workflows/test.yml) [![GoDoc](https://pkg.go.dev/badge/github.com/ericlagergren/decimal/v4.svg)](https://pkg.go.dev/github.com/ericlagergren/decimal/v4)
 
 Decimal est une logithèque décimal virgule flottante, avec haute performance et
 précision arbitrarie que mettre en œuvre la spécification
@@ -15,11 +15,15 @@ précision arbitrarie que mettre en œuvre la spécification
 
 ## Installation
 
-`go get github.com/ericlagergren/decimal`
+`go get github.com/ericlagergren/decimal/v4`
+
+Pour passer à la v4, mettez à jour les chemins d’importation du paquet
+principal et de ses sous-paquets (par exemple, `github.com/ericlagergren/decimal/v4/math`).
+Exécutez ensuite `go mod tidy`.
 
 ## Documentation
 
-[Godoc](http://godoc.org/github.com/ericlagergren/decimal)
+[Godoc](https://pkg.go.dev/github.com/ericlagergren/decimal/v4)
 
 ## Gestion des versions
 

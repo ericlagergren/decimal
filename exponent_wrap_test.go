@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/ericlagergren/decimal/internal/arith"
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
 // The exponents of parsed operands may be as large as an int. Their sum or

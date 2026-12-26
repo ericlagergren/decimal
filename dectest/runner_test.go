@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	. "github.com/ericlagergren/decimal"
+	. "github.com/ericlagergren/decimal/v4"
 )
 
 func TestSpecialResultChecks(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/ericlagergren/decimal/internal/arith"
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
 func randString() string {

@@ -1,6 +1,6 @@
 package dectest
 
-import . "github.com/ericlagergren/decimal"
+import . "github.com/ericlagergren/decimal/v4"
 
 // decTest names the specific condition for 0/0. The Go operations
 // record that condition and its invalid-operation signal. Require both

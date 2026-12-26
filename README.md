@@ -1,4 +1,4 @@
-# decimal [![Test](https://github.com/ericlagergren/decimal/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ericlagergren/decimal/actions/workflows/test.yml) [![GoDoc](https://godoc.org/github.com/ericlagergren/decimal?status.svg)](https://godoc.org/github.com/ericlagergren/decimal)
+# decimal [![Test](https://github.com/ericlagergren/decimal/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ericlagergren/decimal/actions/workflows/test.yml) [![GoDoc](https://pkg.go.dev/badge/github.com/ericlagergren/decimal/v4.svg)](https://pkg.go.dev/github.com/ericlagergren/decimal/v4)
 
 `decimal` implements arbitrary precision, decimal floating-point numbers, per 
 the [General Decimal Arithmetic](http://speleotrove.com/decimal/) specification.
@@ -30,11 +30,15 @@ the [General Decimal Arithmetic](http://speleotrove.com/decimal/) specification.
 
 ## Installation
 
-`go get github.com/ericlagergren/decimal`
+`go get github.com/ericlagergren/decimal/v4`
+
+When upgrading to v4, update imports of both the root package and its
+subpackages (for example, `github.com/ericlagergren/decimal/v4/math`).
+Then run `go mod tidy`.
 
 ## Documentation
 
-[GoDoc](http://godoc.org/github.com/ericlagergren/decimal)
+[GoDoc](https://pkg.go.dev/github.com/ericlagergren/decimal/v4)
 
 ## Versioning
 

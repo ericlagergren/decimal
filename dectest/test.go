@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	. "github.com/ericlagergren/decimal"
+	. "github.com/ericlagergren/decimal/v4"
 )
 
 // Test checks a decTest file. Keep evaluating after mismatches so the

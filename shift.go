@@ -4,7 +4,7 @@ import (
 	"math"
 	"math/big"
 
-	"github.com/ericlagergren/decimal/internal/arith"
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
 // Shift sets z to x with its coefficient shifted by y decimal places and
