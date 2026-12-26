@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
 // BSON types, from https://bsonspec.org/spec.html.
@@ -160,21 +162,21 @@ func (z *Big) setDecimal128(hi, lo uint64) {
 	}
 
 	exp := int(hi >> d128ExpBits & (1<<14 - 1))
-	mant := new(big.Int).SetUint64(hi & (1<<d128ExpBits - 1))
-	mant.Lsh(mant, 64).Or(mant, new(big.Int).SetUint64(lo))
+	upper := hi & (1<<d128ExpBits - 1)
 	if hi>>61&3 == 3 {
-		// The other layout, with a coefficient of 2**113 or more.
+		// The other layout always encodes a noncanonical coefficient.
 		exp = int(hi >> (d128ExpBits - 2) & (1<<14 - 1))
-		mant.SetInt64(0)
+		upper, lo = 0, 0
 	}
+	if upper == 0 {
+		z.SetUint64(lo).SetScale(-(exp + d128MinExp)).SetSignbit(neg)
+		return
+	}
+	mant := new(big.Int).SetUint64(upper)
+	mant.Lsh(mant, 64).Or(mant, new(big.Int).SetUint64(lo))
 	// A coefficient of more than 34 digits is not canonical and means zero.
-	if mant.Cmp(maxDecimal128()) > 0 {
+	if mant.Cmp(arith.BigPow10(d128Digits)) >= 0 {
 		mant.SetInt64(0)
 	}
 	z.SetBigMantScale(mant, -(exp + d128MinExp)).SetSignbit(neg)
-}
-
-func maxDecimal128() *big.Int {
-	n := new(big.Int).Exp(big.NewInt(10), big.NewInt(d128Digits), nil)
-	return n.Sub(n, big.NewInt(1))
 }
