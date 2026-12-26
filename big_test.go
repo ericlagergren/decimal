@@ -940,13 +940,13 @@ func TestPiChudnovskyBrothers(t *testing.T) {
 		z := new(Big)
 		r, _ := new(Big).SetString(tt.expected)
 
-		ctx.piChudnovskyBrothers(z)
+		ctx.pi(z)
 
 		diff := WithPrecision(tt.input)
 		eps := New(1, tt.input)
 
 		if z.Cmp(r) != 0 && diff.Sub(r, z).CmpAbs(eps) > 0 {
-			t.Errorf(`#%d: piChudnovskyBrothers(%v)
+			t.Errorf(`#%d: pi(%v)
 wanted: %s
 got   : %s
 diff  : %s
@@ -1327,28 +1327,13 @@ func BenchmarkLog(b *testing.B) {
 	}
 }
 
-func BenchmarkLn10_CF(b *testing.B) {
+func BenchmarkLn10(b *testing.B) {
 	for _, prec := range benchPrecs {
 		b.Run(fmt.Sprintf("%d", prec), func(b *testing.B) {
 			b.ReportAllocs()
-			ctx := Context{Precision: prec}
 			var z Big
 			for j := 0; j < b.N; j++ {
-				ctx.ln10(&z)
-			}
-			gB = &z
-		})
-	}
-}
-
-func BenchmarkLn10_Taylor(b *testing.B) {
-	for _, prec := range benchPrecs {
-		b.Run(fmt.Sprintf("%d", prec), func(b *testing.B) {
-			b.ReportAllocs()
-			ctx := Context{Precision: prec}
-			var z Big
-			for j := 0; j < b.N; j++ {
-				ctx.ln10Taylor(&z)
+				z.setShared(splitLn10.compute(prec))
 			}
 			gB = &z
 		})
@@ -1430,9 +1415,8 @@ func BenchmarkPiChudnovskyBrothers(b *testing.B) {
 	for _, prec := range benchPrecs {
 		b.Run(fmt.Sprintf("%d", prec), func(b *testing.B) {
 			var z Big
-			ctx := Context{Precision: prec}
 			for j := 0; j < b.N; j++ {
-				ctx.piChudnovskyBrothers(&z)
+				z.setShared(splitPi.compute(prec))
 			}
 			gB = &z
 		})

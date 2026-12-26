@@ -37,14 +37,7 @@ var (
 
 	ptFive = newLazyDecimal("0.5")
 
-	_10005             = newLazyDecimal("10005")
-	_426880            = newLazyDecimal("426880")
-	_13591409          = newLazyDecimal("13591409")
-	_545140134         = newLazyDecimal("545140134")
-	_10939058860032000 = newLazyDecimal("10939058860032000")
-
 	negFour   = newLazyDecimal("-4")
-	negOne    = newLazyDecimal("-1")
 	one       = newLazyDecimal("1")
 	onePtFour = newLazyDecimal("1.4")
 	two       = newLazyDecimal("2")
@@ -54,9 +47,6 @@ var (
 	six       = newLazyDecimal("6")
 	eight     = newLazyDecimal("8")
 	ten       = newLazyDecimal("10")
-	eleven    = newLazyDecimal("11")
 	sixteen   = newLazyDecimal("16")
-	eighteen  = newLazyDecimal("18")
 	thirtyTwo = newLazyDecimal("32")
-	eightyOne = newLazyDecimal("81")
 )
