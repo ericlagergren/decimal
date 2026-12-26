@@ -5,7 +5,7 @@ import "testing"
 func TestNilOperand(t *testing.T) {
 	c := Context{Precision: 3, Traps: InvalidOperation}
 	one := New(1, 0)
-	for _, op := range []func(*Big, *Big, *Big) *Big{c.Add, c.Sub, c.Mul, c.Quo, c.QuoInt, c.Rem, c.RemNear, c.Pow, c.NextToward, c.Compare, c.CompareSignal, c.CompareTotal, c.CompareTotalAbs, c.Max, c.Min, c.MaxAbs, c.MinAbs, c.Rescale, c.QuantizeLike, c.ScaleB, c.Shift, c.Rotate, c.And, c.Or, c.Xor} {
+	for _, op := range []func(*Big, *Big, *Big) *Big{c.Add, c.Sub, c.Mul, c.Quo, c.QuoInt, c.Rem, c.RemNear, c.Pow, c.Atan2, c.Hypot, c.NextToward, c.Compare, c.CompareSignal, c.CompareTotal, c.CompareTotalAbs, c.Max, c.Min, c.MaxAbs, c.MinAbs, c.Rescale, c.QuantizeLike, c.ScaleB, c.Shift, c.Rotate, c.And, c.Or, c.Xor} {
 		for _, v := range [][2]*Big{{nil, one}, {one, nil}, {nil, nil}} {
 			z := WithContext(c)
 			z.Context.Conditions = Rounded
