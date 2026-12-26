@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"testing"
@@ -10,11 +11,13 @@ import (
 // database/sql.
 type recorder struct{ got driver.Value }
 
-func (r *recorder) Open(string) (driver.Conn, error)    { return r, nil }
-func (r *recorder) Prepare(string) (driver.Stmt, error) { return r, nil }
-func (r *recorder) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
-func (r *recorder) Close() error                        { return nil }
-func (r *recorder) NumInput() int                       { return 1 }
+func (r *recorder) Connect(context.Context) (driver.Conn, error) { return r, nil }
+func (r *recorder) Driver() driver.Driver                        { return r }
+func (r *recorder) Open(string) (driver.Conn, error)             { return r, nil }
+func (r *recorder) Prepare(string) (driver.Stmt, error)          { return r, nil }
+func (r *recorder) Begin() (driver.Tx, error)                    { return nil, driver.ErrSkip }
+func (r *recorder) Close() error                                 { return nil }
+func (r *recorder) NumInput() int                                { return 1 }
 
 func (r *recorder) Exec(args []driver.Value) (driver.Result, error) {
 	r.got = args[0]
@@ -36,11 +39,7 @@ func (d overridden) Value() (driver.Value, error) { return "own " + d.Big.String
 // would make database/sql pass the decimal itself, whatever Value says.
 func TestDatabaseArgument(t *testing.T) {
 	r := new(recorder)
-	sql.Register("decimal-recorder", r)
-	db, err := sql.Open("decimal-recorder", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := sql.OpenDB(r)
 	defer db.Close()
 
 	parse := func(s string) *Big {
