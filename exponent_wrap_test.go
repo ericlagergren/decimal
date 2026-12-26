@@ -54,3 +54,56 @@ func TestExponentWraparound(t *testing.T) {
 		t.Errorf("Hypot(7, %s) = %s", tiny, z)
 	}
 }
+
+func TestExponentEndpoints(t *testing.T) {
+	high := strconv.Itoa(arith.MaxInt)
+	low := strconv.Itoa(-arith.MaxInt - 1)
+	parse := func(s string) *Big {
+		t.Helper()
+		x, ok := new(Big).SetString(s)
+		if !ok || x.Context.Conditions != 0 {
+			t.Fatalf("cannot parse %q", s)
+		}
+		return x
+	}
+	hi, lo := parse("9e"+high), parse("1e"+low)
+	c := Context{Precision: 3, MaxScale: 2, MinScale: -2}
+	const over = Overflow | Rounded | Inexact
+	const under = Underflow | Subnormal | Rounded | Inexact | Clamped
+	for _, tc := range []struct {
+		name  string
+		z     *Big
+		want  string
+		flags Condition
+	}{
+		{"add carry", c.Add(new(Big), hi, hi), "Infinity", over},
+		{"mul carry", c.Mul(new(Big), hi, New(9, 0)), "Infinity", over},
+		{"exp", c.Exp(new(Big), hi), "Infinity", over},
+		{"tiny add", c.Add(new(Big), lo, lo), "0.0000", under},
+		{"quotient", c.Quo(new(Big), lo, New(2, 0)), "0.0000", under},
+		{"wide quotient", c.Quo(new(Big), lo, parse("2.00000000000000000000")), "0.0000", under},
+		{"cancel", c.Sub(new(Big), hi, hi), "0E+2", Clamped},
+		{"ratio", c.Quo(new(Big), lo, lo), "1", 0},
+	} {
+		if tc.z.String() != tc.want || tc.z.Context.Conditions != tc.flags {
+			t.Errorf("%s = %s (%v), want %s (%v)", tc.name, tc.z, tc.z.Context.Conditions, tc.want, tc.flags)
+		}
+	}
+	for _, x := range []*Big{lo, parse("-0e" + high), parse("0e" + low), hi} {
+		s := x.EngineeringString()
+		y := parse(s)
+		if x.Cmp(y) != 0 || x.Signbit() != y.Signbit() || x.Sign() == 0 && x.Scale() != y.Scale() {
+			t.Errorf("engineering round trip %s -> %q -> %s", x, s, y)
+		}
+	}
+}
+
+func TestIntTinyReusesOutput(t *testing.T) {
+	out := big.NewInt(42)
+	for _, x := range []*Big{New(0, MaxScale), New(-1, MaxScale), New(999, 3)} {
+		out.SetInt64(42)
+		if got := x.Int(out); got != out || got.Sign() != 0 {
+			t.Errorf("Int(%s) = %s, want zero in the supplied output", x, got)
+		}
+	}
+}

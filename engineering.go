@@ -7,7 +7,9 @@ import (
 
 // EngineeringString returns the same representation as String except
 // that exponents are multiples of three. It preserves the scale of zero
-// and omits a zero exponent. It does not round or signal conditions.
+// and omits a zero exponent. If the engineering exponent would be
+// outside the range of int, it uses String to preserve the value.
+// It does not round or signal conditions.
 func (x *Big) EngineeringString() string {
 	if x == nil || x.isSpecial() || x.isZero() && x.Context.OperatingMode == Go {
 		return x.String()
@@ -28,15 +30,22 @@ func (x *Big) EngineeringString() string {
 	if shift < 0 {
 		shift += 3
 	}
-	exp := adj - shift
+	exp := adj
 	if x.isZero() {
 		// For zero, round the exponent up instead and compensate
 		// with fractional zeros so that parsing recovers x.exp.
 		if shift != 0 {
-			exp += 3
+			exp += 3 - shift
+			if exp < adj {
+				return x.String()
+			}
 		}
 		b.WriteString([...]string{"0", "0.0", "0.00"}[exp-adj])
 	} else {
+		exp -= shift
+		if exp > adj {
+			return x.String()
+		}
 		var digits []byte
 		if x.isCompact() {
 			digits = formatCompact(x.compact)
