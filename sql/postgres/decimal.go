@@ -37,8 +37,11 @@ type Decimal struct {
 	Zero  bool // return "0" if V == nil
 }
 
-// Value implements driver.Valuer.
+// Value implements driver.Valuer. A nil Decimal is NULL.
 func (d *Decimal) Value() (driver.Value, error) {
+	if d == nil {
+		return nil, nil
+	}
 	if d.V == nil {
 		if d.Zero {
 			return "0", nil
@@ -51,6 +54,12 @@ func (d *Decimal) Value() (driver.Value, error) {
 	}
 	if v.IsInf(0) {
 		return nil, errors.New("Decimal.Value: DECIMAL does not accept Infinities")
+	}
+
+	if s := v.Scale(); s < 0 && s == -s {
+		// The scale of an exponent of MinInt overflows. The nearest scale
+		// that fits lies just as far beyond the limits.
+		v = new(decimal.Big).Copy(v).SetScale(int(^uint(0) >> 1))
 	}
 
 	if err := checkIntegral(v); err != nil {
@@ -96,6 +105,9 @@ func checkIntegral(v *decimal.Big) error {
 // Scan implements sql.Scanner. SQL NULL and invalid decimal syntax return
 // errors and leave the destination unchanged.
 func (d *Decimal) Scan(val interface{}) error {
+	if d == nil {
+		return errors.New("Decimal.Scan: nil receiver")
+	}
 	// ConversionSyntax is sticky, so check a fresh value before updating d.V.
 	var v decimal.Big
 	switch t := val.(type) {
