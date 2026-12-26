@@ -1,7 +1,7 @@
 package fuzz
 
 import (
-	"github.com/ericlagergren/decimal"
+	"github.com/ericlagergren/decimal/v4"
 	"testing"
 )
 

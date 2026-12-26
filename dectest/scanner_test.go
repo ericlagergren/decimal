@@ -2,7 +2,7 @@ package dectest
 
 import (
 	"errors"
-	"github.com/ericlagergren/decimal"
+	"github.com/ericlagergren/decimal/v4"
 	"io"
 	"strings"
 	"testing"

@@ -3,8 +3,8 @@ package decimal_test
 import (
 	"testing"
 
-	d "github.com/ericlagergren/decimal"
-	"github.com/ericlagergren/decimal/misc"
+	d "github.com/ericlagergren/decimal/v4"
+	"github.com/ericlagergren/decimal/v4/misc"
 )
 
 func orderValue(t *testing.T, s string) *d.Big {

@@ -4,7 +4,7 @@
 //             package itself.
 package misc
 
-import "github.com/ericlagergren/decimal"
+import "github.com/ericlagergren/decimal/v4"
 
 const (
 	// Radix is the base in which decimal arithmetic is effected.

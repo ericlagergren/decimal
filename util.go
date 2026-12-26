@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/ericlagergren/decimal/internal/arith"
-	cst "github.com/ericlagergren/decimal/internal/c"
+	"github.com/ericlagergren/decimal/v4/internal/arith"
+	cst "github.com/ericlagergren/decimal/v4/internal/c"
 )
 
 // norm normalizes z to enforce the invariant that z.unscaled is

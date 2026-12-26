@@ -5,8 +5,8 @@ import (
 	"math/big"
 	"math/bits"
 
-	"github.com/ericlagergren/decimal/internal/arith"
-	cst "github.com/ericlagergren/decimal/internal/c"
+	"github.com/ericlagergren/decimal/v4/internal/arith"
+	cst "github.com/ericlagergren/decimal/v4/internal/c"
 )
 
 // Abs sets z to the absolute value of x and returns z.

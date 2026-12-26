@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	d "github.com/ericlagergren/decimal"
+	d "github.com/ericlagergren/decimal/v4"
 )
 
 func TestLogBelowOneAtCrossover(t *testing.T) {

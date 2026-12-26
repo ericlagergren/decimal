@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	. "github.com/ericlagergren/decimal"
-	"github.com/ericlagergren/decimal/internal/dpd"
+	. "github.com/ericlagergren/decimal/v4"
+	"github.com/ericlagergren/decimal/v4/internal/dpd"
 )
 
 // A leading # introduces the raw bits. A width followed by # specifies

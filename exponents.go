@@ -1,6 +1,6 @@
 package decimal
 
-import "github.com/ericlagergren/decimal/internal/c"
+import "github.com/ericlagergren/decimal/v4/internal/c"
 
 // LogB sets z to the adjusted exponent of x, rounded to the context.
 // Both infinities give positive infinity. Zero gives negative infinity

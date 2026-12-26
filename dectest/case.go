@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	. "github.com/ericlagergren/decimal"
+	. "github.com/ericlagergren/decimal/v4"
 )
 
 type Case struct {
