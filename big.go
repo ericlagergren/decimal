@@ -714,6 +714,13 @@ func (x *Big) Float64() (f float64, ok bool) {
 		p, _ := arith.Pow10(uint64(-x.exp))
 		f = float64(x.compact) / float64(p)
 		ok = x.compact%(p>>uint(-x.exp)) == 0
+	case x.isCompact() && x.exp > 0:
+		if u, fits := arith.MulPow10(x.compact, uint64(x.exp)); fits {
+			f = float64(u)
+			ok = bits.Len64(u)-bits.TrailingZeros64(u) <= 53
+			break
+		}
+		fallthrough
 	default:
 		// Round the exact ratio once. Avoid filling the shared power
 		// cache when a long coefficient offsets a large negative exponent.
@@ -1640,9 +1647,9 @@ func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	// but adapted for base-10 decimals.
 
 	const expMask = 1<<11 - 1
-	bits := math.Float64bits(x)
-	mantissa := bits & (1<<52 - 1)
-	exp := int((bits >> 52) & expMask)
+	raw := math.Float64bits(x)
+	mantissa := raw & (1<<52 - 1)
+	exp := int((raw >> 52) & expMask)
 	if exp == 0 { // denormal
 		exp -= 1022
 	} else { // normal
@@ -1655,27 +1662,29 @@ func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	}
 
 	shift := 52 - exp
-	for mantissa&1 == 0 && shift > 0 {
-		mantissa >>= 1
-		shift--
+	if shift > 0 {
+		n := min(shift, bits.TrailingZeros64(mantissa))
+		mantissa >>= uint(n)
+		shift -= n
 	}
 
 	z.exp = 0
-	z.form = finite | form(bits>>63)
-
+	z.form = finite | form(raw>>63)
 	if shift > 0 {
+		// 5^shift = 10^shift / 2^shift.
+		if p, ok := arith.Pow10(uint64(shift)); ok {
+			if hi, lo := bits.Mul64(mantissa, p>>uint(shift)); hi == 0 && lo != c.Inflated {
+				return z.setTriple(lo, z.form, -shift)
+			}
+		}
 		z.unscaled.SetUint64(uint64(shift))
 		z.unscaled.Exp(c.FiveInt, &z.unscaled, nil)
 		arith.Mul(&z.unscaled, &z.unscaled, mantissa)
 		z.exp = -shift
 	} else {
-		// TODO(eric): figure out why this doesn't work for
-		// _some_ numbers. See
-		// https://github.com/ericlagergren/decimal/issues/89
-		//
-		// z.compact = mantissa << uint(-shift)
-		// z.precision = arith.Length(z.compact)
-
+		if bits.Len64(mantissa)-shift <= 64 {
+			return z.setTriple(mantissa<<uint(-shift), z.form, 0)
+		}
 		z.compact = c.Inflated
 		z.unscaled.SetUint64(mantissa)
 		z.unscaled.Lsh(&z.unscaled, uint(-shift))
