@@ -134,7 +134,14 @@ func (f *formatter) Write(p []byte) (n int, err error) {
 	return n, err
 }
 
-var sciE = [...]byte{GDA: 'E', Go: 'e', GDAWithDiagnostics: 'E'}
+// Use GDA formatting even for an invalid mode so that the result of
+// an InvalidContext operation can be printed and marshaled.
+func (m OperatingMode) exponentMarker() byte {
+	if m == Go {
+		return 'e'
+	}
+	return 'E'
+}
 
 func (f *formatter) writeSign(neg bool) {
 	if neg {
@@ -163,20 +170,18 @@ func (f *formatter) format(x *Big, format format, e byte) {
 
 	o := x.Context.OperatingMode
 	if x.isSpecial() {
-		switch o {
-		case GDA, GDAWithDiagnostics:
+		switch {
+		case o != Go:
 			f.WriteString(x.form.String())
 			if x.IsNaN(0) {
 				f.WriteString(x.PayloadDigits())
 			}
-		case Go:
-			if x.IsNaN(0) {
-				f.WriteString("NaN")
-			} else if x.IsInf(+1) {
-				f.WriteString("+Inf")
-			} else {
-				f.WriteString("-Inf")
-			}
+		case x.IsNaN(0):
+			f.WriteString("NaN")
+		case x.IsInf(+1):
+			f.WriteString("+Inf")
+		default:
+			f.WriteString("-Inf")
 		}
 		return
 	}

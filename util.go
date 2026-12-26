@@ -118,6 +118,8 @@ func (z *Big) invalidContext(c Context) bool {
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxrmode)
 	case c.OperatingMode > GDAWithDiagnostics:
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxomode)
+	case c.MaxScale < 0 || c.MinScale > 0:
+		c.OperatingMode.setNaN(z, InvalidContext, qnan, 0)
 	case c.MaxScale > MaxScale:
 		c.OperatingMode.setNaN(z, InvalidContext, qnan, invctxsgtu)
 	case c.MinScale < MinScale:

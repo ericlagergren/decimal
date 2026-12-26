@@ -54,7 +54,7 @@ func (x *Big) EngineeringString() string {
 		}
 	}
 	if exp != 0 {
-		b.WriteByte(sciE[x.Context.OperatingMode])
+		b.WriteByte(x.Context.OperatingMode.exponentMarker())
 		if exp > 0 {
 			b.WriteByte('+')
 		}
