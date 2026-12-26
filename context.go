@@ -351,8 +351,9 @@ const (
 	// Inexact occurs when the result of an operation (e.g. division) is not
 	// exact, or when the Overflow/Underflow Conditions occur.
 	Inexact
-	// InsufficientStorage occurs when the system doesn't have enough storage
-	// (i.e. memory) to store the
+	// InsufficientStorage occurs when the result, or a value needed to compute
+	// it, is too long to store. For example, the exact sum of 1 and
+	// 1E+20000000000 has 20 billion digits.
 	InsufficientStorage
 	// InvalidContext occurs when an invalid context was detected during an
 	// operation. This might occur if, for example, an invalid RoundingMode was

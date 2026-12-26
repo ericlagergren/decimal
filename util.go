@@ -128,6 +128,26 @@ func (z *Big) invalidContext(c Context) bool {
 	return true
 }
 
+// maxPadding is the number of zeros that an exact operation may append to a
+// coefficient, however short its operands are. It takes a few seconds and
+// several megabytes to compute.
+const maxPadding = 10000000
+
+// excessPadding reports whether appending n zeros to x or y is out of
+// proportion to the length of both and to the precision. If the precision is
+// unlimited or does not apply, as for a sum in Go mode, two short operands
+// with distant exponents could otherwise exhaust the memory.
+func (c Context) excessPadding(n uint64, x, y *Big) bool {
+	if n <= maxPadding {
+		return false
+	}
+	allowed := uint64(x.Precision()) + uint64(y.Precision())
+	if p := c.precision(); p < MaxPrecision {
+		allowed += uint64(p)
+	}
+	return n > allowed
+}
+
 // addExp returns x + y. A sum that does not fit in an int saturates to a
 // value beyond every permitted exponent, so that later range checks see
 // an overflow or underflow instead of a wrapped exponent.
