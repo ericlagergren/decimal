@@ -2525,7 +2525,7 @@ func (c Context) powDec(z, x, y *Big) *Big {
 	work := c
 	work.MinScale, work.MaxScale = 0, 0
 	work.MinScaleSet, work.MaxScaleSet = false, false
-	work.Precision = max(x.Precision(), c.precision()) + 4 + 19
+	work.Precision = c.precision() + 4 + 19
 	work.Exp(z, work.Mul(z, y, work.Log(z, x)))
 	if neg && z.IsFinite() {
 		z.CopyNeg(z)
