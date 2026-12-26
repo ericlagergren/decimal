@@ -314,7 +314,7 @@ func (x *Big) isZero() bool {
 // The adjusted exponent is the exponent of x when expressed in
 // scientific notation with one digit before the radix.
 func (x *Big) adjusted() int {
-	return (x.exp + x.Precision()) - 1
+	return addExp(x.exp, x.Precision()-1)
 }
 
 // etiny returns the minimum exponent of a subnormal result.
@@ -969,6 +969,12 @@ func (x *Big) Int(z *big.Int) *big.Int {
 
 	if !x.IsFinite() {
 		return z
+	}
+
+	// Truncation below one is exact integer zero. Avoid constructing
+	// a potentially enormous power of ten just to divide by it.
+	if x.isZero() || x.exp <= -x.Precision() {
+		return z.SetInt64(0)
 	}
 
 	if x.isCompact() {

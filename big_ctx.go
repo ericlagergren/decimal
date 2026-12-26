@@ -134,10 +134,16 @@ func (c Context) tryTinyAdd(z *Big, X *Big, Xsign form, Y *Big, Ysign form) (for
 		return 0, false
 	}
 
-	exp := X.exp - 1
+	shift := 1
 	if xp, zp := X.Precision(), c.precision(); xp <= zp {
-		exp += xp - zp - 1
+		shift += zp - xp + 1
 	}
+	// If the sticky digit would lie below MinInt, no input can
+	// have an adjusted exponent smaller than that.
+	if X.exp < -arith.MaxInt-1+shift {
+		return 0, false
+	}
+	exp := X.exp - shift
 
 	if Y.adjusted() >= exp {
 		return 0, false
@@ -953,7 +959,7 @@ func (c Context) exp(z, x *Big) *Big {
 		return z.SetMantScale(1, 0)
 	}
 
-	t := x.Precision() + x.exp
+	t := addExp(x.exp, x.Precision())
 	if t < 0 {
 		t = 0
 	}
@@ -2666,7 +2672,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	var xb, yb *big.Int
 	if x.isCompact() && y.isCompact() {
 		if cmpNorm(y.compact, y.Precision(), x.compact, x.Precision()) {
-			adj--
+			adj = subExp(adj, 1)
 		}
 	} else {
 		xb, yb = &x.unscaled, &y.unscaled
@@ -2676,7 +2682,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 			yb = new(big.Int).SetUint64(y.compact)
 		}
 		if cmpNormBig(&z.unscaled, yb, y.Precision(), xb, x.Precision()) {
-			adj--
+			adj = subExp(adj, 1)
 		}
 	}
 
