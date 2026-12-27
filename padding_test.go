@@ -15,7 +15,7 @@ func TestExcessPadding(t *testing.T) {
 	} {
 		for _, e := range exps {
 			large, small, long := New(3, -e), New(3, e), New(1, -30)
-			long.Add(long, one)
+			Context{Precision: 31}.Add(long, long, one)
 			for _, test := range []struct {
 				name string
 				op   func(z *Big)
@@ -28,7 +28,7 @@ func TestExcessPadding(t *testing.T) {
 				{"fma", func(z *Big) { c.FMA(z, one, large, one) }, true},
 				{"fma alias", func(z *Big) { z.Set(one); c.FMA(z, one, large, z) }, true},
 				{"quoint", func(z *Big) { c.QuoInt(z, large, one) }, false},
-				{"rem", func(z *Big) { c.Rem(z, one, small) }, false},
+				{"rem", func(z *Big) { c.Rem(z, long, small) }, false},
 				{"remnear", func(z *Big) { c.RemNear(z, one, small) }, false},
 				{"quorem", func(z *Big) { c.QuoRem(z, large, one, new(Big)) }, false},
 				{"quantize", func(z *Big) { z.Set(large); c.Quantize(z, 0) }, false},

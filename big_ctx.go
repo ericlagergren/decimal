@@ -3143,6 +3143,24 @@ func (c Context) reduceTo(z *Big, limit int) *Big {
 	return z
 }
 
+// scaledRem returns (x * 10^shift) mod y for nonzero y.
+func scaledRem(x uint64, shift uint, y uint64) uint64 {
+	r, p := x%y, 10%y
+	// Both factors are less than y, so every quotient fits a word.
+	for {
+		if shift&1 != 0 {
+			hi, lo := bits.Mul64(r, p)
+			_, r = bits.Div64(hi, lo, y)
+		}
+		shift >>= 1
+		if shift == 0 {
+			return r
+		}
+		hi, lo := bits.Mul64(p, p)
+		_, p = bits.Div64(hi, lo, y)
+	}
+}
+
 // Rem sets z to the remainder x % y.
 //
 // See QuoRem for more details.
@@ -3170,6 +3188,13 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		if x.isZero() {
 			// 0 / y
 			return c.fix(z.setZero(x.form&signbit, min(x.exp, y.exp)))
+		}
+		// If the integer quotient must fit, compute just the remainder.
+		// At equality it may have an extra digit, so use the full path.
+		if shift := x.exp - y.exp; shift >= arith.PowTabLen &&
+			x.isCompact() && y.isCompact() && subExp(x.adjusted(), y.adjusted()) < c.precision() {
+			r := scaledRem(x.compact, uint(shift), y.compact)
+			return c.finish(z.setTriple(r, x.form&signbit, y.exp))
 		}
 		// TODO(eric): See if we can get rid of tmp. See issue
 		// #72.
