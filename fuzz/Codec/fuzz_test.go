@@ -16,7 +16,8 @@ var seeds = []string{"0", "-0.000", "1.000", "-0E+99", "1e-100", "12345678901234
 // FuzzDecode requires that a decoder either fails without changing its
 // receiver or returns a value that survives another round trip.
 func FuzzDecode(f *testing.F) {
-	const text, json, gob = 0, 1, 2 // otherwise the type of a BSON value
+	// Keep the non-BSON selectors distinct from BSON type codes.
+	const text, json, gob = 0xf0, 0xf1, 0xf2
 	for _, s := range seeds {
 		f.Add(byte(text), []byte(s))
 		f.Add(byte(json), []byte(`"`+s+`"`))
@@ -26,7 +27,10 @@ func FuzzDecode(f *testing.F) {
 			f.Add(typ, data)
 		}
 	}
+	f.Add(byte(json), []byte(`"unterminated`))
 	f.Add(byte(0x01), []byte{0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xb9, 0x3f}) // double 0.1
+	f.Add(byte(0x01), []byte{0, 0, 0, 0, 0, 0, 0xf8, 0x7f})                   // double NaN
+	f.Add(byte(0x0a), []byte{})                                               // null
 	f.Add(byte(0x10), []byte{0xff, 0xff, 0xff, 0xff})                         // int32
 	f.Add(byte(0x12), []byte{0, 0, 0, 0, 0, 0, 0, 0x80})                      // int64
 	f.Fuzz(func(t *testing.T, kind byte, data []byte) {
@@ -72,8 +76,8 @@ func FuzzDecode(f *testing.F) {
 			t.Fatalf("decoding %q: %v", again, err)
 		}
 		switch {
-		case kind > gob && x.IsNaN(0) && y.IsNaN(0): // BSON drops the payload
-		case kind > gob && x.IsFinite(): // and may change the exponent
+		case kind < text && x.IsNaN(0) && y.IsNaN(0): // BSON drops the payload
+		case kind < text && x.IsFinite(): // and may change the exponent
 			if x.Cmp(y) != 0 || x.Signbit() != y.Signbit() {
 				t.Fatalf("%q decoded as %s, then %s", data, x, y)
 			}
