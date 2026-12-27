@@ -315,3 +315,20 @@ func TestFormatExtremeExponent(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatStreamedZeros(t *testing.T) {
+	zeros := strings.Repeat("0", 5000)
+	for _, tc := range []struct {
+		format string
+		x      *Big
+		want   string
+	}{
+		{"%5010.2f", New(-12, -5000), "    -12" + zeros + ".00"},
+		{"%-5010g", New(12, 5002), "0." + zeros + "12      "},
+		{"%05010g", New(-12, 5002), "-000000." + zeros + "12"},
+	} {
+		if got := fmt.Sprintf(tc.format, tc.x); got != tc.want {
+			t.Errorf("%s of %s = %.40q (length %d), want %.40q (length %d)", tc.format, tc.x, got, len(got), tc.want, len(tc.want))
+		}
+	}
+}
