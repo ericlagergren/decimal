@@ -1,8 +1,6 @@
 package decimal
 
-import (
-	"github.com/ericlagergren/decimal/v4/internal/arith"
-)
+import "math"
 
 // The binary splitting algorithm is made of four functions
 // a(n), b(n), q(n), and p(n)
@@ -110,7 +108,9 @@ func BinarySplitDynamic(ctx Context, A, P, B, Q SplitFunc) *Big {
 
 // BinarySplitDynamic sets z to the result of the series described by
 // BinarySplit, estimating the required number of terms from ctx's precision.
-// The series must converge. The callbacks may read z until the last term.
+// The series must converge. With UnlimitedPrecision no approximation is close
+// enough, so all but finitely many of its terms must be zero.
+// The callbacks may read z until the last term.
 func (ctx Context) BinarySplitDynamic(z *Big, A, P, B, Q SplitFunc) *Big {
 	if z.invalidContext(ctx) {
 		return z
@@ -129,7 +129,7 @@ func (ctx Context) binarySplitDynamic(A, P, B, Q SplitFunc) *Big {
 	// return value's status, then we calculate the next 4 terms and mark the
 	// difference (if ZERO return as is else repeat +4 terms until at least
 	// 1 digit of ctx is gained). We then use that to linearly determine the
-	// "last term," then repeat when calculating each of the parts the following
+	// "last term," then repeat. When calculating each of the parts the following
 	// will be used:
 	//
 	//     B = B_l*B_r
@@ -197,60 +197,27 @@ func (ctx Context) binarySplitDynamic(A, P, B, Q SplitFunc) *Big {
 				return markValue2
 			}
 
-			// if not equal one of two things could be happening
-			// 1) markValue2 approaching a value away from markValue1 (something
-			//    not close to markValue1)
-			// 2) markValue2 approaching a value toward markValue1 (something
-			//    close to markValue1)
-			//
-			// in the 1) case precision should stay the same but scale will change
-			// in the 2) case scale & precision should stay the same but the difference
-			// should see a reduction is the precision
-			// we'll check for the first case since it doesn't require any "real"
-			// calculations
-			if markValue1.Scale() != markValue2.Scale() {
-				// there was a change so save the current state
-				current = next
-
-				// next calculate the expectedLastTerm and add 4 to ensure it is always >0
-				scaleDiff := arith.Abs(int64(markValue1.Scale()) - int64(markValue2.Scale()))
-				expectedLastTerm = nextLastTerm + uint64(float64(nextLastTerm-currentLastTerm)*float64(ctx.Precision)/float64(scaleDiff)) + 4
-				currentLastTerm = nextLastTerm
-				break
+			// markValue1 agrees with the sum in about as many digits as it
+			// agrees with markValue2. If that is more than one digit, assume
+			// that further terms add digits at the same rate. The rate need
+			// not be constant, so at most double the number of terms.
+			// If too few digits agree, move on after a number of terms and
+			// hope that the next partial sums are better.
+			gained := 0
+			if digits != UnlimitedPrecision && markValue1.IsFinite() && !markValue2.isZero() {
+				ctx.Sub(diff, markValue1, markValue2)
+				gained = markValue2.adjusted() - diff.adjusted()
 			}
-
-			// if not equal take the difference and figure out if we
-			// have at least one digit of ctx gained
-			ctx.Sub(diff, markValue1, markValue2)
-
-			// we want to have at least 1 digit which really means we
-			// need a change in ctx of diff of 2 or greater
-
-			precChange := arith.Abs(int64(markValue1.Precision()) - int64(diff.Precision()))
-			if precChange > 1 {
-				// we have something that we can use to
-				// calculate the true expected last term
-				// combine the currentState with this additional state
-				// update the currentLastTerm and then calculate expectedLastTerm
+			if gained > 1 || nextLastTerm-currentLastTerm > 16 {
 				current = next
-
-				// we'll calculate expectedLastTerm but also add 4 to ensure it is always >0
-				expectedLastTerm = nextLastTerm + uint64(float64(nextLastTerm-currentLastTerm)*float64(ctx.Precision)/float64(precChange)) + 4
-				currentLastTerm = nextLastTerm
-				break
-			}
-
-			// if for some reason we haven't seen the expected change
-			// it could be because the markValue1 and markValue2 are extremely different
-			// so we'll breakout and hope the next iteration is better
-			// worse case it's not and these continues until the value converges
-			// in which case markValue1 and markValue2 will at some point be equal
-			if nextLastTerm-currentLastTerm > 16 {
-				// save the current state
-				current = next
-
-				// and set the expected and current to nextLastTerm
 				expectedLastTerm = nextLastTerm
+				if gained > 1 {
+					n := float64(currentLastTerm) * float64(digits+agree) / float64(gained)
+					n = math.Min(n, 2*float64(nextLastTerm))
+					if n > float64(nextLastTerm) {
+						expectedLastTerm = uint64(n)
+					}
+				}
 				currentLastTerm = nextLastTerm
 				break
 			}

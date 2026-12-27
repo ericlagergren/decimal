@@ -88,9 +88,11 @@ const (
 //go:generate stringer -type=format
 
 type formatter struct {
-	sign  byte // leading '+' or ' ' flag
-	fixed bool // prec was derived from a number of places after the radix
-	prec  int  // total precision
+	// Format streams long runs of zeros between b[:at] and b[at:].
+	at, zeros int
+	sign      byte // leading '+' or ' ' flag
+	fixed     bool // prec was derived from a number of places after the radix
+	prec      int  // total precision
 }
 
 const (
@@ -164,9 +166,25 @@ func fill(b []byte, c byte) {
 	}
 }
 
+// plainFits reports whether the length of the plain form of a finite x fits in
+// an int. zeros is the number of zeros appended after the radix or, if fixed,
+// the exact number of digits after it.
+func (x *Big) plainFits(zeros int, fixed bool) bool {
+	// Leave room for a sign, a leading zero, the radix and a carry.
+	room := arith.MaxInt - 4 - x.Precision() - zeros
+	switch {
+	case x.exp <= 0 && !fixed:
+		return -room <= x.exp
+	case x.isZero() && fixed:
+		return room >= 0 // regardless of x's exponent
+	default:
+		return max(x.exp, 0) <= room
+	}
+}
+
 // append appends the formatted x to b. It returns b rather than hold it in f
 // so that b can be on the caller's stack.
-func (f formatter) append(b []byte, x *Big, format format, e byte) []byte {
+func (f *formatter) append(b []byte, x *Big, format format, e byte) []byte {
 	if x == nil {
 		return append(b, "<nil>"...)
 	}
@@ -233,13 +251,13 @@ func (f formatter) append(b []byte, x *Big, format format, e byte) []byte {
 			// converted to a character form without using exponential notation."
 			//
 			// - http://speleotrove.com/decimal/daconvs.html#reftostr
-			return appendPlain(b, digits, exp)
+			return f.appendPlain(b, digits, exp)
 		}
 
 		// No decimal places, write the digits and fill with zeros.
 		if format == plain && exp > 0 {
 			b = append(b, digits...)
-			return appendRepeat(b, '0', exp)
+			return f.appendZeros(b, exp)
 		}
 	}
 	return appendSci(b, digits, adj, e)
@@ -262,7 +280,7 @@ func appendSci(b, digits []byte, adj int, e byte) []byte {
 }
 
 // appendPlain appends the plain string version of digits to b.
-func appendPlain(b, digits []byte, exp int) []byte {
+func (f *formatter) appendPlain(b, digits []byte, exp int) []byte {
 	const zeroRadix = "0."
 
 	switch radix := len(digits) + exp; {
@@ -283,7 +301,18 @@ func appendPlain(b, digits []byte, exp int) []byte {
 	// log10(digits) < scale, so before p "0s" and before digits: 0.00000123456
 	default:
 		b = append(b, zeroRadix...)
-		b = appendRepeat(b, '0', -radix)
+		b = f.appendZeros(b, -radix)
 		return append(b, digits...)
 	}
+}
+
+// appendZeros defers long runs of zeros in plain notation to avoid
+// allocating a buffer proportional to an arbitrary exponent. Normal
+// notation switches to scientific form well before this threshold.
+func (f *formatter) appendZeros(b []byte, n int) []byte {
+	if n <= 4096 {
+		return appendRepeat(b, '0', n)
+	}
+	f.at, f.zeros = len(b), n
+	return b
 }

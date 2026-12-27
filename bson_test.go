@@ -131,3 +131,39 @@ func TestUnmarshalBSON(t *testing.T) {
 		}
 	}
 }
+
+func TestBSONCoefficientBoundary(t *testing.T) {
+	for _, s := range []string{"-0.00", "18446744073709551614", "-18446744073709551615", "18446744073709551616"} {
+		x, _ := new(Big).SetString(s)
+		typ, data, err := x.MarshalBSONValue()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var z Big
+		if err := z.UnmarshalBSONValue(typ, data); err != nil || z.CmpTotal(x) != 0 {
+			t.Fatalf("%s decoded as %v (%v)", s, &z, err)
+		}
+	}
+}
+
+func BenchmarkUnmarshalDecimal128(b *testing.B) {
+	for _, tc := range []struct{ name, s string }{
+		{"compact", "123.45"},
+		{"wide", "1234567890123456789012345678901234"},
+	} {
+		x, _ := new(Big).SetString(tc.s)
+		typ, data, err := x.MarshalBSONValue()
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run(tc.name, func(b *testing.B) {
+			var z Big
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if err := z.UnmarshalBSONValue(typ, data); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

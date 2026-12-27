@@ -714,6 +714,13 @@ func (x *Big) Float64() (f float64, ok bool) {
 		p, _ := arith.Pow10(uint64(-x.exp))
 		f = float64(x.compact) / float64(p)
 		ok = x.compact%(p>>uint(-x.exp)) == 0
+	case x.isCompact() && x.exp > 0:
+		if u, fits := arith.MulPow10(x.compact, uint64(x.exp)); fits {
+			f = float64(u)
+			ok = bits.Len64(u)-bits.TrailingZeros64(u) <= 53
+			break
+		}
+		fallthrough
 	default:
 		// Round the exact ratio once. Avoid filling the shared power
 		// cache when a long coefficient offsets a large negative exponent.
@@ -784,6 +791,11 @@ func (x *Big) Float(z *big.Float) *big.Float {
 // width of the formatted number), precision is the number of significant digits
 // in the decimal number. Given %f, however, precision is the number of digits
 // following the radix.
+//
+// %f and %g write every zero between the digits and the radix, so the length of
+// the output is proportional to the exponent. Do not use them for untrusted
+// input without checking Scale. A number whose plain form is longer than the
+// largest int is written in scientific notation instead.
 //
 // Format honors all flags (such as '+' and ' ') in the same manner as the fmt
 // package, except for '#'. Unless used in conjunction with %v, %q, or %p, the
@@ -856,18 +868,38 @@ func (x *Big) Format(s fmt.State, c rune) {
 	case 'e', 'E':
 		b = f.append(b, x, sci, byte(c))
 	case 'f', 'F':
+		if places := 0; x.IsFinite() {
+			if hasPrec {
+				places = prec
+			}
+			if !x.plainFits(places, hasPrec) {
+				f.prec = x.Precision()
+				b = f.append(b, x, sci, e)
+				break
+			}
+		}
 		if hasPrec && x.IsFinite() {
 			// %f's precision means "number of digits after the radix"
 			f.fixed = true
 			if x.isZero() {
 				f.prec = -prec // regardless of x's exponent
+			} else if x.exp >= 0 {
+				// Every digit is retained. Write the zeros separately
+				// instead of extending the coefficient with them.
+				f.prec = x.Precision()
+				b = f.append(b, x, plain, noE)
+				if prec > 0 {
+					b = append(b, '.')
+					b = appendRepeat(b, '0', prec)
+				}
+				break
 			} else if adj := x.exp + x.Precision(); adj > -prec {
 				f.prec = prec + adj
 			} else if x.Context.RoundingMode.needsInc(0, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
 				// Every significant digit is discarded, so the last
 				// retained digit is an implicit zero that rounds up.
 				b = f.appendSign(b, x.Signbit())
-				b = appendPlain(b, []byte{'1'}, -prec)
+				b = f.appendPlain(b, []byte{'1'}, -prec)
 				break
 			} else {
 				f.prec = -prec
@@ -877,6 +909,10 @@ func (x *Big) Format(s fmt.State, c rune) {
 		b = f.append(b, x, plain, noE)
 	case 'g', 'G':
 		// %g's precision means "number of significant digits"
+		if x.IsFinite() && !x.plainFits(max(prec-x.Precision(), 0), false) {
+			b = f.append(b, x, sci, e)
+			break
+		}
 		b = f.append(b, x, plain, noE)
 
 	// Make sure we return from the following two cases.
@@ -919,7 +955,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	}
 
 	// Need padding out to width.
-	switch pad := width - len(b); {
+	switch pad := width - len(b) - f.zeros; {
 	case pad <= 0:
 	case dash:
 		b = appendRepeat(b, ' ', pad)
@@ -929,9 +965,26 @@ func (x *Big) Format(s fmt.State, c rune) {
 		if len(b) > 0 && strings.IndexByte("+- ", b[0]) >= 0 {
 			signed = 1
 		}
+		f.at += pad
 		b = insertRepeat(b, signed, '0', pad)
 	default:
+		f.at += pad
 		b = insertRepeat(b, 0, ' ', pad)
+	}
+	if f.zeros > 0 {
+		if _, err := s.Write(b[:f.at]); err != nil {
+			return
+		}
+		b = b[f.at:]
+		var zeros [4096]byte
+		fill(zeros[:], '0')
+		for f.zeros > 0 {
+			n := min(f.zeros, len(zeros))
+			if _, err := s.Write(zeros[:n]); err != nil {
+				return
+			}
+			f.zeros -= n
+		}
 	}
 	s.Write(b)
 }
@@ -1620,9 +1673,9 @@ func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	// but adapted for base-10 decimals.
 
 	const expMask = 1<<11 - 1
-	bits := math.Float64bits(x)
-	mantissa := bits & (1<<52 - 1)
-	exp := int((bits >> 52) & expMask)
+	raw := math.Float64bits(x)
+	mantissa := raw & (1<<52 - 1)
+	exp := int((raw >> 52) & expMask)
 	if exp == 0 { // denormal
 		exp -= 1022
 	} else { // normal
@@ -1635,27 +1688,29 @@ func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	}
 
 	shift := 52 - exp
-	for mantissa&1 == 0 && shift > 0 {
-		mantissa >>= 1
-		shift--
+	if shift > 0 {
+		n := min(shift, bits.TrailingZeros64(mantissa))
+		mantissa >>= uint(n)
+		shift -= n
 	}
 
 	z.exp = 0
-	z.form = finite | form(bits>>63)
-
+	z.form = finite | form(raw>>63)
 	if shift > 0 {
+		// 5^shift = 10^shift / 2^shift.
+		if p, ok := arith.Pow10(uint64(shift)); ok {
+			if hi, lo := bits.Mul64(mantissa, p>>uint(shift)); hi == 0 && lo != c.Inflated {
+				return z.setTriple(lo, z.form, -shift)
+			}
+		}
 		z.unscaled.SetUint64(uint64(shift))
 		z.unscaled.Exp(c.FiveInt, &z.unscaled, nil)
 		arith.Mul(&z.unscaled, &z.unscaled, mantissa)
 		z.exp = -shift
 	} else {
-		// TODO(eric): figure out why this doesn't work for
-		// _some_ numbers. See
-		// https://github.com/ericlagergren/decimal/issues/89
-		//
-		// z.compact = mantissa << uint(-shift)
-		// z.precision = arith.Length(z.compact)
-
+		if bits.Len64(mantissa)-shift <= 64 {
+			return z.setTriple(mantissa<<uint(-shift), z.form, 0)
+		}
 		z.compact = c.Inflated
 		z.unscaled.SetUint64(mantissa)
 		z.unscaled.Lsh(&z.unscaled, uint(-shift))
