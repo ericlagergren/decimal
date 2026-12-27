@@ -4,10 +4,12 @@ import (
 	"math"
 	"math/big"
 	"sync/atomic"
+
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
-// constCacheMax bounds the digits of a cached constant. Four constants of
-// this length take well under a megabyte.
+// constCacheMax bounds the digits of a cached constant. The cached
+// forms of all constants then take well under a megabyte.
 const constCacheMax = 1e5
 
 // splitConst is a constant given as a quotient of integers computed by
@@ -17,6 +19,7 @@ type splitConst struct {
 	// less than 10**-digits.
 	ratio func(digits int) (num, den *big.Int)
 	cache atomic.Value // *splitValue
+	fixed atomic.Value // *splitBits
 }
 
 // splitValue is an immutable cache entry.
@@ -25,11 +28,21 @@ type splitValue struct {
 	x      *Big
 }
 
+// splitBits is an immutable cache entry for the binary form.
+type splitBits struct {
+	f uint // bits after the radix
+	x *big.Int
+}
+
 var (
-	splitPi    = splitConst{ratio: piRatio}
+	splitPi  = splitConst{ratio: piRatio}
+	splitPi2 = splitConst{ratio: func(digits int) (num, den *big.Int) {
+		num, den = piRatio(digits)
+		return num, den.Lsh(den, 1)
+	}}
 	splitE     = splitConst{ratio: eRatio}
 	splitLn10  = splitConst{ratio: ln10Ratio}
-	splitSqrt3 = splitConst{ratio: sqrt3Ratio}
+	splitLog10 = splitConst{ratio: log10Ratio} // log10(e) = 1/ln(10)
 )
 
 // get returns the constant with at least the given number of correct digits
@@ -74,7 +87,7 @@ func piRatio(digits int) (num, den *big.Int) {
 	_, q, t := piSplit(0, int64(digits)/14+2)
 	b := bitsFor(digits + 4)
 	num = big.NewInt(10005)
-	num.Sqrt(num.Lsh(num, 2*b))
+	num = isqrt(num.Lsh(num, 2*b))
 	num.Mul(num, q.Mul(q, big.NewInt(426880)))
 	return num, t.Lsh(t, b)
 }
@@ -143,6 +156,11 @@ func ln10Ratio(digits int) (num, den *big.Int) {
 	return num, den
 }
 
+func log10Ratio(digits int) (num, den *big.Int) {
+	den, num = ln10Ratio(digits + 1)
+	return num, den
+}
+
 // atanhSplit returns t/(bq) = Σ 1 / ((2k + 1) x2**(k-lo+1)) for lo <= k < hi.
 func atanhSplit(x2, lo, hi int64) (b, q, t *big.Int) {
 	if hi-lo == 1 {
@@ -156,8 +174,31 @@ func atanhSplit(x2, lo, hi int64) (b, q, t *big.Int) {
 	return b.Mul(b, b2), q.Mul(q, q2), t
 }
 
-func sqrt3Ratio(digits int) (num, den *big.Int) {
-	b := bitsFor(digits)
-	num = big.NewInt(3)
-	return num.Sqrt(num.Lsh(num, 2*b)), new(big.Int).Lsh(big.NewInt(1), b)
+// bits returns the constant times 2**f, truncated by at most a few units.
+// The result must not be modified. z may be used as storage.
+func (s *splitConst) bits(z *big.Int, f uint) *big.Int {
+	v, ok := s.fixed.Load().(*splitBits)
+	if !ok || v.f < f {
+		n := f
+		if f <= constCacheMax*3 {
+			// As in get. The minimum covers all short precisions.
+			n = f + f/8 + 512
+		}
+		num, den := s.ratio(int(float64(n)*(math.Ln2/math.Ln10)) + 2)
+		v = &splitBits{f: n, x: num.Quo(num.Lsh(num, n), den)}
+		if f <= constCacheMax*3 {
+			s.fixed.Store(v)
+		}
+	}
+	if v.f == f {
+		return v.x
+	}
+	return z.Rsh(v.x, v.f-f)
+}
+
+// isqrt returns the integer square root of the positive x.
+func isqrt(x *big.Int) *big.Int {
+	var s, r big.Int
+	arith.SqrtRem(&s, &r, x)
+	return &s
 }

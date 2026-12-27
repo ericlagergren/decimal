@@ -1,5 +1,7 @@
 package decimal
 
+import "github.com/ericlagergren/decimal/v4/internal/arith"
+
 // roundApprox sets z to the correctly rounded value of a function that f
 // approximates. The absolute error of f must be less than one unit in the
 // last of the requested digits. A result without the Inexact condition is
@@ -29,6 +31,12 @@ func (c Context) roundApprox(z *Big, f func(v *Big, digits int)) *Big {
 			return nil
 		}
 
+		if c.settled(&v, digits) {
+			z.Context.Conditions |= v.Context.Conditions | Inexact | Rounded
+			c.round(z.Copy(&v))
+			return nil
+		}
+
 		var lo, hi Big
 		work := Context{Precision: digits + 4}
 		delta := New(1, digits-1-v.adjusted())
@@ -44,4 +52,33 @@ func (c Context) roundApprox(z *Big, f func(v *Big, digits int)) *Big {
 		}
 		digits *= 2
 	}
+}
+
+// settled reports whether an error of one unit in the given digit of the
+// finite nonzero v cannot affect its rounded value or conditions. It decides
+// the common case where the digits to be discarded are not next to zero, one
+// half or one, and the result is neither subnormal nor close to overflow.
+// Then the result is inexact, and c.round completes it.
+func (c Context) settled(v *Big, digits int) bool {
+	// Let the discarded digits be an integer below 10**n, and the error be
+	// 10**e of its units.
+	n, e := v.Precision()-c.precision(), max(v.Precision()-digits, 0)
+	if n <= e || n >= arith.PowTabLen {
+		return false
+	}
+	if adj := v.adjusted(); adj < c.emin() || adj >= c.emax() {
+		return false
+	}
+	one, _ := arith.Pow10(uint64(n))
+	unit, _ := arith.Pow10(uint64(e))
+	var tail uint64
+	if v.isCompact() {
+		tail = v.compact % one
+	} else {
+		tail = arith.ModWord(&v.unscaled, one)
+	}
+	if half := one / 2; tail >= half {
+		tail -= half
+	}
+	return tail > unit && tail < one/2-unit
 }

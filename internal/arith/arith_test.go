@@ -3,6 +3,7 @@ package arith
 import (
 	"math"
 	"math/big"
+	"math/rand"
 	"strings"
 	"testing"
 )
@@ -65,3 +66,15 @@ func benchmarkFn(b *testing.B, fn func(z, x *big.Int, y uint64) *big.Int) {
 func BenchmarkAdd(b *testing.B) { benchmarkFn(b, Add) }
 func BenchmarkSub(b *testing.B) { benchmarkFn(b, Sub) }
 func BenchmarkMul(b *testing.B) { benchmarkFn(b, Mul) }
+
+func TestModWord(t *testing.T) {
+	r := rand.New(rand.NewSource(1))
+	for i := 0; i < 10000; i++ {
+		x := new(big.Int).Rand(r, new(big.Int).Lsh(big.NewInt(1), uint(1+r.Intn(400))))
+		y := r.Uint64()>>uint(r.Intn(64)) | 1
+		want := new(big.Int).Rem(x, new(big.Int).SetUint64(y)).Uint64()
+		if got := ModWord(x, y); got != want {
+			t.Fatalf("ModWord(%d, %d) = %d, want %d", x, y, got, want)
+		}
+	}
+}

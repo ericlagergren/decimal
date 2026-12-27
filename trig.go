@@ -1,10 +1,5 @@
 package decimal
 
-import (
-	"math"
-	"math/big"
-)
-
 type trigFunc uint8
 
 const (
@@ -53,56 +48,20 @@ func (c Context) trig(z, x *Big, fn trigFunc) *Big {
 
 	// Retry with more digits if a perturbation of the last few working
 	// digits could change the rounded result or its subnormal status.
+	tiny := fn == trigCos && x.adjusted() < -(c.precision()/2+2)
 	for p := c.precision() + 2*defaultExtraPrecision; p <= MaxPrecision; p *= 2 {
-		ctx := Context{Precision: p}
-		var r, sum, lo, hi Big
-		q, ok := ctx.reduceAngle(&r, x)
-		if !ok {
-			break
+		var sum, lo, hi Big
+		if tiny || approxTrig(&sum, x, p, fn) {
+			// The result is strictly between ±1 for a nonzero residual.
+			neg := sum.Signbit()
+			Context{Precision: p}.Sub(&sum, one.get(), New(1, c.precision()+3))
+			return c.finishAngle(z.Copy(sum.SetSignbit(neg)))
 		}
-		// cos(x) = sin(x + pi/2). Shift only the quadrant.
-		if fn == trigCos {
-			q++
+		if c.settled(&sum, p-2) {
+			z.Context.Conditions |= Inexact | Rounded
+			return c.round(z.Copy(&sum))
 		}
-		odd := q&1 != 0
-		if fn != trigTan && odd && r.adjusted() < -(c.precision()/2+2) {
-			// cos(r) is strictly below 1 for a nonzero, tiny residual.
-			ctx.Sub(&sum, one.get(), New(1, c.precision()+3))
-			if q&2 != 0 {
-				sum.CopyNeg(&sum)
-			}
-			return c.finishAngle(z.Copy(&sum))
-		}
-
-		var den Big
-		// At low precision the direct series avoids root extraction.
-		if p < 64 {
-			ctx.angleSeries(&sum, &r, odd)
-			if fn == trigTan {
-				ctx.angleSeries(&den, &r, !odd)
-			}
-		} else {
-			s, co := &sum, &den
-			if fn != trigTan {
-				co = nil
-			}
-			if odd {
-				s, co = co, s
-			}
-			ctx.halfAngle(s, co, &r)
-		}
-		if fn == trigTan {
-			// tan(pi/2 + r) = -cos(r)/sin(r).
-			ctx.Quo(&sum, &sum, &den)
-			if odd {
-				sum.CopyNeg(&sum)
-			}
-		} else if q&2 != 0 {
-			sum.CopyNeg(&sum)
-		}
-		if !sum.IsFinite() {
-			return c.OperatingMode.setNaN(z, InvalidOperation, qnan, sin)
-		}
+		ctx := Context{Precision: p + 3}
 		delta := New(1, p-3-sum.adjusted())
 		c.finishAngle(ctx.Sub(&lo, &sum, delta))
 		c.finishAngle(ctx.Add(&hi, &sum, delta))
@@ -112,117 +71,6 @@ func (c Context) trig(z, x *Big, fn trigFunc) *Big {
 		}
 	}
 	return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, sin)
-}
-
-// reduceAngle writes r = x - n*pi/2 with |r| <= 1.4 and returns n mod 4.
-// Precision for pi/2 grows with the digit count of n. Near multiples
-// of pi/2, recompute it with enough digits to retain the residual.
-func (ctx Context) reduceAngle(r, x *Big) (int, bool) {
-	// For |x| <= 1.4 the cosine terms decrease from the start
-	// (x²/2 < 1), and cosine remains well away from zero.
-	if x.CmpAbs(onePtFour.get()) <= 0 {
-		ctx.Set(r, x)
-		return 0, true
-	}
-	// Each integer digit of x can cost a digit in the subtraction.
-	base := ctx.Precision + x.adjusted() + 1
-	var q, halfPi Big
-	for p := base + 4; p <= MaxPrecision-16; {
-		work := Context{Precision: p}
-		work.pi2(&halfPi)
-		work.QuoInt(&q, x, &halfPi)
-		if !q.IsFinite() {
-			break
-		}
-		n := int(q.compact & 3)
-		if !q.isCompact() {
-			n = int(q.unscaled.Uint64() & 3)
-		}
-		if x.Signbit() {
-			n = -n
-		}
-		// FMA keeps the full product through cancellation. If the
-		// truncated quotient leaves |r| > 1, move one quadrant.
-		work.FMA(r, q.CopyNeg(&q), &halfPi, x)
-		if r.CmpAbs(one.get()) > 0 {
-			if x.Signbit() {
-				work.Add(r, r, &halfPi)
-				n--
-			} else {
-				work.Sub(r, r, &halfPi)
-				n++
-			}
-		}
-		if r.isZero() {
-			// A nonzero decimal cannot be an exact multiple of pi/2.
-			p *= 2
-			continue
-		}
-		need := base - r.adjusted() + 2
-		if p >= need {
-			ctx.Round(r)
-			return n & 3, true
-		}
-		p = need
-	}
-	return 0, false
-}
-
-// halfAngle reduces the number of terms at high precision by halving
-// the argument k times. The series takes O(p/k) terms, followed by k
-// doublings. Keep v = 1 - cos(t) = 2 sin²(t/2) to retain tiny differences
-// from one. Each doubling replaces v by 2v(2-v).
-// Either output may be nil if only one function is needed.
-func (ctx Context) halfAngle(s, co, x *Big) {
-	k := uint(math.Sqrt(float64(ctx.Precision)))
-	var v, tmp Big
-	var factor big.Int
-	factor.SetUint64(1)
-	factor.Lsh(&factor, k)
-	ctx.Quo(&tmp, x, v.SetBigMantScale(&factor, 0))
-	ctx.angleSeries(&v, &tmp, false)
-	ctx.Mul(&v, &v, &v)
-	for i := uint(1); i < k; i++ {
-		ctx.Mul(&v, &v, two.get())
-		ctx.Sub(&tmp, two.get(), &v)
-		ctx.Mul(&v, &v, &tmp)
-	}
-	ctx.Mul(&v, &v, two.get())
-	if co != nil {
-		ctx.Sub(co, one.get(), &v)
-	}
-	if s != nil {
-		// sin²(x) = (1 - cos(x)) * (1 + cos(x)).
-		ctx.Sub(&tmp, two.get(), &v)
-		ctx.Mul(&tmp, &v, &tmp)
-		ctx.Sqrt(s, &tmp)
-		s.CopySign(s, x)
-	}
-}
-
-// angleSeries evaluates the sine or cosine series for |x| <= 1.4.
-// All terms decrease in magnitude, so the first omitted term
-// bounds the truncation error.
-func (ctx Context) angleSeries(sum, x *Big, cosine bool) {
-	var term, x2, divisor Big
-	ctx.Mul(&x2, x, x)
-	x2.CopyNeg(&x2)
-	n := uint64(2)
-	if cosine {
-		term.SetUint64(1)
-		n = 1
-	} else {
-		term.Copy(x)
-	}
-	sum.Copy(&term)
-	for ; ; n += 2 {
-		ctx.Mul(&term, &term, &x2)
-		ctx.Quo(&term, &term, divisor.SetUint64(n*(n+1)))
-		ctx.Add(sum, sum, &term)
-		if !term.IsFinite() || term.isZero() || term.adjusted() < sum.adjusted()-ctx.Precision {
-			break
-		}
-	}
 }
 
 // finishAngle rounds a nonzero trigonometric result once. For subnormals
