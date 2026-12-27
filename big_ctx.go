@@ -1045,8 +1045,13 @@ func (c Context) exp(z, x *Big) *Big {
 		// exp(x) = exp(x / 10^t) ^ (10^t)
 		z.Copy(x)
 		z.exp -= t
+		z.Context.Conditions = 0
 		work.expLarge(z, t)
-		if !c.expNeedsRefinement(z, work.Precision) {
+		// If the result overflows to the largest number, more digits only
+		// append nines to it.
+		saturated := z.Context.Conditions&Overflow != 0
+		z.Context.Conditions |= old
+		if saturated || !c.expNeedsRefinement(z, work.Precision) {
 			return z
 		}
 
