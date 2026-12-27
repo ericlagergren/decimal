@@ -79,6 +79,24 @@ func Mul(z, x *big.Int, y uint64) *big.Int {
 	return z.SetBits(mulAddWW(z.Bits(), x.Bits(), big.Word(y), 0))
 }
 
+// ModWord returns |x| mod y without allocating. y must not be zero.
+func ModWord(x *big.Int, y uint64) (r uint64) {
+	w := x.Bits()
+	if bits.UintSize == 32 && len(w)&1 != 0 {
+		r = uint64(w[len(w)-1]) % y
+		w = w[:len(w)-1]
+	}
+	for i := len(w) - 1; i >= 0; i-- {
+		d := uint64(w[i])
+		if bits.UintSize == 32 {
+			i--
+			d = d<<32 | uint64(w[i])
+		}
+		_, r = bits.Div64(r, d, y)
+	}
+	return r
+}
+
 // MulPow10 computes x * 10**n and a bool indicating whether the
 // multiplcation was successful.
 func MulPow10(x uint64, n uint64) (uint64, bool) {

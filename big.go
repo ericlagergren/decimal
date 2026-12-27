@@ -513,21 +513,22 @@ func cmpabs(x, y *Big) int {
 		return -arith.CmpShift(y.compact, x.compact, p)
 	}
 
-	xw, yw := x.unscaled.Bits(), y.unscaled.Bits()
+	// At least one operand is inflated. Scale the other into scratch
+	// space, since comparing must not modify either.
+	tmp := intPool.Get().(*[2]big.Int)
+	defer intPool.Put(tmp)
+	xb, yb := &x.unscaled, &y.unscaled
 	if x.isCompact() {
-		xw = arith.Words(x.compact)
+		xb = tmp[0].SetUint64(x.compact)
+	} else if y.isCompact() {
+		yb = tmp[0].SetUint64(y.compact)
 	}
-	if y.isCompact() {
-		yw = arith.Words(y.compact)
-	}
-
-	var tmp big.Int
 	if diff < 0 {
-		yw = arith.MulBigPow10(&tmp, tmp.SetBits(copybits(yw)), shift).Bits()
+		yb = arith.MulBigPow10(&tmp[1], yb, shift)
 	} else {
-		xw = arith.MulBigPow10(&tmp, tmp.SetBits(copybits(xw)), shift).Bits()
+		xb = arith.MulBigPow10(&tmp[1], xb, shift)
 	}
-	return arith.CmpBits(xw, yw)
+	return xb.CmpAbs(yb)
 }
 
 // CmpTotal compares x and y in a manner similar to the Big.Cmp,
