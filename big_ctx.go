@@ -876,33 +876,21 @@ func (c Context) constant(z *Big, f func(ctx Context, v *Big)) *Big {
 // constGuard bounds the extra digits used to evaluate a constant.
 const constGuard = 32
 
+// constMargin is the number of digits by which an approximation of a
+// constant exceeds the context's precision before it is rounded.
+const constMargin = 3
+
 // e approximates e. The context must round to nearest without exponent
-// limits. The sum could not converge with lossless or upward rounding.
+// limits.
 func (c Context) e(z *Big) *Big {
 	if c.Precision <= constPrec {
 		return c.Set(z, _E.get())
 	}
 
-	var (
-		sum  = z.SetUint64(2)
-		fac  = new(Big).SetUint64(1)
-		term = new(Big)
-		prev = new(Big)
-	)
-
-	ctx := Context{Precision: c.Precision + 5}
-	for i := uint64(2); sum.Cmp(prev) != 0; i++ {
-		// Use term as our intermediate storage for our
-		// factorial. SetUint64 should be marginally faster than
-		// ctx.Add(incr, incr, one), but either the costly call
-		// to Quo makes it difficult to notice.
-		term.SetUint64(i)
-		ctx.Mul(fac, fac, term)
-		ctx.Quo(term, one.get(), fac)
-		prev.Copy(sum)
-		ctx.Add(sum, sum, term)
+	if z.invalidContext(c) {
+		return z // precision plus guard digits is out of range
 	}
-	return c.Set(z, sum)
+	return c.Set(z, splitE.get(c.Precision+constMargin))
 }
 
 // halfEven returns c with the rounding mode of Exp, Log and Log10. The
@@ -1557,7 +1545,7 @@ func (c Context) log(z, x *Big, ten bool) *Big {
 	if p != 0 || ten {
 		wctx := c
 		wctx.Precision = c.precision() + 1
-		t := wctx.ln10Taylor(getDec(c))
+		t := wctx.ln10(getDec(c))
 
 		// Avoid doing unnecessary work.
 		switch p {
@@ -1672,7 +1660,7 @@ func (c Context) logSmall(z, x *Big) int64 {
 
 	if k != 0 {
 		wctx := Context{Precision: prec + 1}
-		v = wctx.ln10Taylor(v)
+		v = wctx.ln10(v)
 		tmp.SetMantScale(int64(k), 0)
 		maxCtx.Mul(v, v, tmp)
 		maxCtx.Add(z, z, v)
@@ -1846,7 +1834,8 @@ func (a *lgen) Term() Term {
 	return a.t
 }
 
-// ln10 sets z to log(10) and returns z.
+// ln10 sets z to log(10) and returns z. The result may have more digits
+// than the precision of c.
 func (c Context) ln10(z *Big) *Big {
 	prec := c.precision()
 	if prec <= constPrec {
@@ -1854,45 +1843,7 @@ func (c Context) ln10(z *Big) *Big {
 		// most of our algorithms we just need >= prec.
 		return z.Copy(_Ln10.get())
 	}
-
-	ctx := Context{Precision: prec + 10}
-	g := lgen{
-		ctx: ctx,
-		pow: eightyOne.get(), // 9 * 9
-		z2:  eleven.get(),    // 9 + 2
-		k:   -1,
-		t:   Term{A: new(Big), B: new(Big)},
-	}
-	ctx.Quo(z, eighteen.get() /* 9 * 2 */, ctx.Wallis(z, &g))
-
-	return c.finish(z)
-}
-
-func (c Context) ln10Taylor(z *Big) *Big {
-	prec := c.precision()
-
-	z.Copy(_Ln10.get())
-	if prec <= constPrec {
-		return z
-	}
-	var (
-		tmp  Big
-		wctx Context
-		uctx = ContextUnlimited
-	)
-	// N[ln(10), 25] = N[ln(10), 5] + (exp(-N[ln(10), 5]) * 10 - 1)
-	//   ln(10) + (exp(-ln(10)) * 10 - 1)
-	for p := bits.Len(uint(prec+2)) + 99; ; p *= 2 {
-		wctx.Precision = p + 5
-		z.SetSignbit(true)
-		wctx.Exp(&tmp, z)
-		z.SetSignbit(false)
-		uctx.Add(z, z, wctx.FMA(&tmp, ten.get(), &tmp, negOne.get()))
-		if !z.IsFinite() || p >= prec+2 {
-			break
-		}
-	}
-	return z
+	return Context{Precision: prec}.Set(z, splitLn10.get(prec+constMargin))
 }
 
 // Mul sets z to x * y and returns z.
@@ -2061,7 +2012,10 @@ func (c Context) pi(z *Big) *Big {
 	if c.Precision <= constPrec {
 		return c.Set(z, _Pi.get())
 	}
-	return c.piChudnovskyBrothers(z)
+	if z.invalidContext(c) {
+		return z // precision plus guard digits is out of range
+	}
+	return c.Set(z, splitPi.get(c.Precision+constMargin))
 }
 
 // Pi sets z to pi rounded to the context's precision, in every operating
@@ -2069,124 +2023,6 @@ func (c Context) pi(z *Big) *Big {
 // precision signals InsufficientStorage.
 func (c Context) Pi(z *Big) *Big {
 	return c.constant(z, func(ctx Context, v *Big) { ctx.pi(v) })
-}
-
-func (c Context) getPiA() func(n uint64) *Big {
-	return func(n uint64) *Big {
-		// returns A + Bn
-		var tmp Big
-		tmp.SetUint64(n)
-		c.Mul(&tmp, _545140134.get(), &tmp)
-		c.Add(&tmp, _13591409.get(), &tmp)
-		return &tmp
-	}
-}
-
-func (c Context) getPiP() func(n uint64) *Big {
-	var tmp0, tmp1, tmp2, cn, c6n, c2n Big
-	return func(n uint64) *Big {
-		// returns (5-6n)(2n-1)(6n-1)
-
-		if n == 0 {
-			return one.get()
-		}
-
-		// we'll choose to do normal integer math when small enough
-		if n < 504103 {
-			return New((5-6*int64(n))*(2*int64(n)-1)*(6*int64(n)-1), 0)
-		}
-
-		cn.SetUint64(n)
-		c.Mul(&c6n, &cn, six.get())
-		c.Mul(&c2n, &cn, two.get())
-
-		c.Sub(&tmp0, five.get(), &c6n)
-		c.Sub(&tmp1, &c2n, one.get())
-		c.Sub(&tmp2, &c6n, one.get())
-
-		var tmp Big
-		c.Mul(&tmp, &tmp0, &tmp1)
-		c.Mul(&tmp, &tmp, &tmp2)
-
-		return &tmp
-	}
-}
-
-func getPiB() func(n uint64) *Big {
-	return func(n uint64) *Big {
-		return one.get()
-	}
-}
-
-func (c Context) getPiQ() func(n uint64) *Big {
-	// returns (0) = 1, q(n) = (n^3)(C^3)/24 for n > 0
-	// (C^3)/24 = 10939058860032000
-	return func(n uint64) *Big {
-		if n == 0 {
-			return WithContext(c).SetUint64(1)
-		}
-
-		var nn, tmp Big
-		// When n is super small we can be super fast.
-		if n < 12 {
-			tmp.SetUint64(n * n * n * 10939058860032000)
-			return &tmp
-		}
-
-		// And until bit larger we can still speed up a portion.
-		if n < 2642246 {
-			tmp.SetUint64(n * n * n)
-		} else {
-			nn.SetUint64(n)
-			c.Mul(&tmp, &nn, &nn)
-			c.Mul(&tmp, &tmp, &nn)
-		}
-		c.Mul(&tmp, &tmp, _10939058860032000.get())
-
-		return &tmp
-	}
-}
-
-// piChudnovskyBrothers calculates PI using binary splitting on the series
-// definition of the Chudnovsky Brothers' algorithm for computing pi.
-//
-//                426880*sqrt(10005)
-//    Pi = --------------------------------
-// 		    13591409*aSum + 545140134*bSum
-//
-//    where
-// 		           24(6n-5)(2n-1)(6n-1)
-// 			a_n = ----------------------
-// 					 (640320^3)*n^3
-//
-//    and
-// 			aSum = sum_(n=0)^n a_n
-// 			bSum = sum_(n=0)^n a_n*n
-//
-//    a(n) = 1,
-//    b(n) = 1,
-//    p(0) = 1, p(n) = (13591409 + 545140134n)(5 − 6n)(2n − 1)(6n − 1),
-//    q(0) = 1, q(n) = (n^3)(640320^3)/24 for n > 0
-//
-func (c Context) piChudnovskyBrothers(z *Big) *Big {
-	// Since this algorithm's rate of convergence is static, calculating the
-	// number of iteration required will always be faster than the dynamic
-	// method of binarysplit.
-
-	calcPrec := c.Precision + 16
-	niters := uint64(math.Ceil(float64(calcPrec)/14)) + 1
-	ctx2 := Context{Precision: calcPrec}
-
-	var value Big
-	BinarySplit(&value, ctx2, 0, niters,
-		ctx2.getPiA(), ctx2.getPiP(), getPiB(), ctx2.getPiQ())
-
-	var tmp Big
-	ctx2.Sqrt(&tmp, _10005.get())
-	ctx2.Mul(&tmp, _426880.get(), &tmp)
-	ctx2.Quo(z, &tmp, &value)
-
-	return c.finish(z)
 }
 
 // Plus sets z to +x and returns z. A negative zero becomes positive
@@ -3536,7 +3372,7 @@ func (c Context) sqrt3(z *Big) *Big {
 	if c.Precision <= constPrec {
 		return c.Set(z, _Sqrt3.get())
 	}
-	return c.Set(z, c.Sqrt(z, three.get()))
+	return c.Set(z, splitSqrt3.get(c.Precision+constMargin))
 }
 
 // Set sets z to x and returns z.
