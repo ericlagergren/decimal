@@ -3,7 +3,6 @@ package decimal
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +38,7 @@ func TestHugePrecisionIrrational(t *testing.T) {
 		{"log(2)", func(c Context, z *Big) *Big { return c.Log(z, two) }},
 		{"log(10)", func(c Context, z *Big) *Big { return c.Log(z, New(10, 0)) }},
 		{"log10(2)", func(c Context, z *Big) *Big { return c.Log10(z, two) }},
+		{"2^0.3", func(c Context, z *Big) *Big { return c.Pow(z, two, New(3, 1)) }},
 		{"atan2(1, 0)", func(c Context, z *Big) *Big { return c.Atan2(z, one, zero) }},
 		{"atan2(0, -1)", func(c Context, z *Big) *Big { return c.Atan2(z, zero, New(-1, 0)) }},
 		{"atan2(Inf, Inf)", func(c Context, z *Big) *Big { return c.Atan2(z, inf, inf) }},
@@ -94,33 +94,6 @@ func TestAtan2SpecialRounding(t *testing.T) {
 					}
 				}
 			}
-		}
-	}
-}
-
-func TestAtanHalvings(t *testing.T) {
-	for _, tc := range []struct {
-		prec int
-		x    float64
-		want int
-	}{
-		{16, 0.5, 1},
-		{16, 0.25, 0},
-		{1000, 1, 29},
-		{1000, 0.75, 29},
-		{1000, 0.5, 28},
-		{1000, math.Ldexp(1, -28), 1},
-		{1000, math.Ldexp(1, -29), 0},
-		{1000, 0, 0},
-		// 2^-r or x/2^-r is not a float64.
-		{230000, 0.5, 1014},
-		{260000, 0.5, 1098},
-		{260000, math.Ldexp(1, -1070), 29},
-		{260000, 0, 0},
-		{10000000, 0.5, 11959},
-	} {
-		if got := atanHalvings(tc.prec, tc.x); got != tc.want {
-			t.Errorf("atanHalvings(%d, %g) = %d, want %d", tc.prec, tc.x, got, tc.want)
 		}
 	}
 }

@@ -379,39 +379,11 @@ func (c Context) Acos(z, x *Big) *Big {
 
 // acos approximates acos(x) for -1 <= x < 1.
 func (c Context) acos(z, x *Big) {
-	switch {
-	case x.isZero():
+	if x.isZero() {
 		c.pi2(z)
-	case x.CmpAbs(ptFive.get()) > 0:
-		neg := x.Signbit()
-		c.acosNearOne(z, x)
-		if neg {
-			var pi Big
-			c.Sub(z, c.pi(&pi), z)
-		}
-	default:
-		// For |x| <= 1/2, subtracting asin(x) from pi/2 is well conditioned.
-		var pi2 Big
-		c.asin(z, x)
-		c.Sub(z, c.pi2(&pi2), z)
+	} else {
+		approxAngle(z, x, c.Precision, angleAcos)
 	}
-}
-
-// acosNearOne computes acos(|x|) for 1/2 < |x| <= 1. The half-angle
-// identity preserves the distance to the endpoint even when x*x
-// would round to one. For y = |x|, acos(y) = 2 atan(sqrt((1-y)/(1+y))).
-func (c Context) acosNearOne(z, x *Big) {
-	var den Big
-	z.CopyAbs(x)
-	c.Add(&den, one.get(), z)
-	c.Sub(z, one.get(), z)
-	c.Quo(z, z, &den)
-	if z.isZero() {
-		return
-	}
-	c.Sqrt(z, z)
-	c.atan(z, z)
-	c.Mul(z, z, two.get())
 }
 
 // Asin returns the arcsine, in radians, of x.
@@ -446,28 +418,7 @@ func (c Context) Asin(z, x *Big) *Big {
 	if digits := max(x.Precision(), c.precision()); x.adjusted() < -(digits/2 + 2) {
 		return c.nudgeAngle(z, x, digits, x.form&signbit)
 	}
-	return c.angleApprox(z, func(ctx Context, v *Big) { ctx.asin(v, x) })
-}
-
-// asin approximates asin(x) for 0 < |x| <= 1.
-func (c Context) asin(z, x *Big) {
-	if x.CmpAbs(ptFive.get()) > 0 {
-		var pi2 Big
-		neg := x.Signbit()
-		c.acosNearOne(z, x)
-		c.Sub(z, c.pi2(&pi2), z)
-		z.SetSignbit(neg)
-		return
-	}
-
-	// For |x| <= 1/2, asin(x) = atan(x / sqrt(1 - x*x)).
-	// Keep the denominator separate so z may alias x.
-	var den Big
-	den.CopyNeg(x)
-	c.FMA(&den, x, &den, one.get())
-	c.Sqrt(&den, &den)
-	c.Quo(z, x, &den)
-	c.atan(z, z)
+	return c.angleApprox(z, func(ctx Context, v *Big) { approxAngle(v, x, ctx.Precision, angleAsin) })
 }
 
 // Atan returns the arctangent, in radians, of x.
@@ -502,7 +453,9 @@ func (c Context) Atan(z, x *Big) *Big {
 	if digits := max(x.Precision(), c.precision()); x.adjusted() < -(digits/2 + 2) {
 		return c.nudgeAngle(z, x, digits, ^x.form&signbit)
 	}
-	return c.angleApprox(z, func(ctx Context, v *Big) { ctx.atan(v, x) })
+	return c.angleApprox(z, func(ctx Context, v *Big) {
+		approxAngle(v, x, ctx.Precision, angleAtan)
+	})
 }
 
 // angleApprox sets z to the correctly rounded value of an irrational number.
@@ -530,186 +483,6 @@ func (c Context) nudgeAngle(z, x *Big, digits int, sign form) *Big {
 	delta := New(1, digits+2-x.adjusted())
 	z.form = c.add(z, x, x.form, delta, sign)
 	return c.finishAngle(z)
-}
-
-// atan approximates atan(x) for a finite nonzero x.
-func (c Context) atan(z, x *Big) *Big {
-	ctx := Context{Precision: c.precision() + defaultExtraPrecision}
-
-	// Work with |x| and restore the sign at the end.
-	neg := x.Signbit()
-	if neg {
-		x = z.CopyNeg(x)
-	}
-
-	y, ySq, ySqPlus1, segment, halved := ctx.prepAtan(z, x) // z == y, maybe.
-	// Match the precision used by prepAtan.
-	ctx.Precision += defaultExtraPrecision
-	var result Big
-	if ctx.Precision <= 64 {
-		// For short sums, use the alternating Taylor series. The first
-		// omitted term bounds the truncation error. At this precision
-		// prepAtan halves down to |y| <= 1/4, so each extra factor
-		// of y² gains at least one decimal digit.
-		var power, term, den Big
-		power.Copy(y)
-		result.Copy(y)
-		for k := int64(3); k <= 2*int64(ctx.Precision)+1; k += 2 {
-			ctx.Mul(&power, &power, ySq)
-			power.CopyNeg(&power)
-			if !power.IsFinite() || power.isZero() || power.adjusted() < y.adjusted()-ctx.Precision {
-				break
-			}
-			ctx.Quo(&term, &power, den.SetMantScale(k, 0))
-			ctx.Add(&result, &result, &term)
-		}
-	} else {
-		// The ratio of successive terms is at most q = y²/(1+y²).
-		// Since |y| <= 1, q <= 1/2 and the relative tail is bounded
-		// by q^n/(1-q). A small y² gives a tighter bound.
-		n := 4 * uint64(ctx.Precision+1) // (1/2)^4 < 1/10.
-		if digits := -ySq.adjusted() - 1; digits > 0 {
-			n = uint64(ctx.Precision/digits + 1)
-		}
-		BinarySplit(&result, ctx, 0, n,
-			func(_ uint64) *Big { return y },
-			ctx.getAtanP(ySq),
-			func(_ uint64) *Big { return one.get() },
-			ctx.getAtanQ(ySqPlus1),
-		)
-	}
-
-	// undo the double angle part
-	tmp := ctx.Pow(ySq, two.get(), z.SetMantScale(int64(halved), 0)) // clobber ySq
-	ctx.Mul(z, &result, tmp)
-
-	// to handle the argument reduction step
-	// check which segment the value was from
-	// seg 0: 0 < value <= sqrt(3)/3  // then result = result
-	// seg 1: sqrt(3)/3 < value <= 1  // then result = pi/6 + result
-	// set 2: 1 < value               // then result = pi/2 - result
-	switch segment {
-	case 1:
-		piOver6 := ctx.pi(tmp) // clobber _2p
-		ctx.Quo(piOver6, piOver6, six.get())
-		ctx.Add(z, piOver6, z)
-	case 2:
-		ctx.Sub(z, ctx.pi2(tmp), z) // clobber _2p
-	}
-	return c.finish(z.SetSignbit(neg))
-}
-
-var sqrt3_3 = New(577350, 6) // sqrt(3) / 3
-
-func (c Context) prepAtan(z, x *Big) (y, ySq, ySqPlus1 *Big, segment, halved int) {
-	c.Precision += defaultExtraPrecision
-
-	if x == z {
-		x = getDec(c).Copy(x)
-		defer putDec(x)
-	}
-
-	// since smaller values converge faster
-	// we'll use argument reduction
-	// if |x| > 1 then set x = 1/x
-	segment = 0
-	switch {
-	case x.CmpAbs(one.get()) > 0:
-		segment = 2
-		c.Quo(z, one.get(), x)
-	case x.CmpAbs(sqrt3_3) > 0:
-		// if |x| > sqrt(3)/3 (approximated to 0.577350)
-		segment = 1
-
-		// then set x = (sqrt(3)*x-1)/(sqrt(3)+x)
-		sqrt3 := c.sqrt3(new(Big))
-		c.Mul(z, sqrt3, x)     // sqrt(3) * x
-		c.Sub(z, z, one.get()) // sqrt(3)*x - 1
-		c.Add(sqrt3, sqrt3, x) // sqrt(3) + x
-		c.Quo(z, z, sqrt3)     // (sqrt(3)*x - 1) / (sqrt(3) + x)
-	default:
-		z.Copy(x)
-	}
-
-	// next we'll use argument halving technic
-	// atan(y) = 2 atan(y/(1+sqrt(1+y^2)))
-	// we'll repeat this up to a point
-	// we have competing operations at some
-	// point the sqrt causes a problem
-	// note (http://fredrikj.net/blog/2014/12/faster-high-ctx-Atangents/)
-	// suggests that r= 8 times is a good value for
-	// precision with 1000s of digits to millions
-	// however it was easy to determine there is a
-	// better sliding window to use instead
-	// which is what we use as it turns out
-	// when the ctx is large, a larger r value
-	// compared to 8 is every effective
-	xf, _ := z.Float64()
-	halved = atanHalvings(c.Precision, math.Abs(xf))
-
-	sq := getDec(c)
-	for i := 0; i < halved; i++ {
-		c.FMA(sq, z, z, one.get())
-		c.Sqrt(sq, sq)
-		c.Add(sq, sq, one.get())
-		c.Quo(z, z, sq)
-	}
-	putDec(sq)
-
-	var x2 Big
-	c.Mul(&x2, z, z)
-	var x2p1 Big
-	c.Add(&x2p1, &x2, one.get())
-	return z, &x2, &x2p1, segment, halved
-}
-
-// atanHalvings returns how often to halve the angle of 0 <= x <= 1 for a
-// given working precision.
-func atanHalvings(prec int, x float64) int {
-	// the formula simple but works a bit better then a fixed value (8)
-	r := math.Ceil(0.31554321636851 * math.Pow(float64(prec), 0.654095561044508))
-
-	// Halve until x <= 1/(2^r). Compare the exponents, since 2^-r is not a
-	// float64 at large precisions. If x is already small enough, including
-	// when it underflows to zero, the double angle formula would only hurt
-	// performance.
-	if n := math.Ceil(math.Log2(x) + r); n > 0 {
-		return int(n)
-	}
-	return 0
-}
-
-func (c Context) getAtanP(x2 *Big) SplitFunc {
-	var p Big
-	return func(n uint64) *Big {
-		// P(n) = 2n for all n > 0
-		if n == 0 {
-			return one.get()
-		}
-		if n < math.MaxUint64/2 {
-			p.SetUint64(n * 2)
-		} else {
-			c.Mul(&p, p.SetUint64(n), two.get())
-		}
-		return c.Mul(&p, &p, x2)
-	}
-}
-
-func (c Context) getAtanQ(x2p1 *Big) SplitFunc {
-	var q Big
-	return func(n uint64) *Big {
-		// B(n) = (2n+1) for all n >= 0
-
-		// atanMax is the largest number we can use to compute (2n + 1) without
-		// overflow.
-		const atanMax = (math.MaxUint64 - 1) / 2
-		if n < atanMax {
-			q.SetUint64((2 * n) + 1)
-		} else {
-			c.FMA(&q, q.SetUint64(n), two.get(), one.get())
-		}
-		return c.Mul(&q, &q, x2p1)
-	}
 }
 
 // Atan2 calculates arctan of y/x and uses the signs of y and x to determine
@@ -796,7 +569,7 @@ func (c Context) atan2(z, y, x *Big) *Big {
 		default:
 			var q Big
 			ctx.Quo(&q, y, x)
-			ctx.atan(v, q.SetSignbit(false))
+			approxAngle(v, q.SetSignbit(false), ctx.Precision, angleAtan)
 			if x.Signbit() {
 				ctx.Sub(v, ctx.pi(&q), v)
 			}
@@ -957,11 +730,9 @@ func (c Context) Exp(z, x *Big) *Big {
 	return c.round(c.fix(z))
 }
 
-func (c Context) exp(z, x *Big) *Big {
-	if getmsd(x, 1) == 0 {
-		return z.SetMantScale(1, 0)
-	}
-
+// expRange sets z to e**x and reports true if x is so large that the result
+// overflows or underflows, or so small that it is next to one.
+func (c Context) expRange(z, x *Big) bool {
 	t := addExp(x.exp, x.Precision())
 	if t < 0 {
 		t = 0
@@ -972,37 +743,36 @@ func (c Context) exp(z, x *Big) *Big {
 		if x.Signbit() {
 			z.Context.Conditions |= Subnormal | Underflow
 			if c.RoundingMode.needsInc(0, -1, true) {
-				return z.setTriple(1, 0, c.etiny())
+				z.setTriple(1, 0, c.etiny())
+				return true
 			}
 			z.Context.Conditions |= Clamped
-			return z.setZero(0, c.etiny())
+			z.setZero(0, c.etiny())
+			return true
 		}
 		z.Context.Conditions |= Overflow
 		if c.Precision != UnlimitedPrecision && !c.RoundingMode.overflowToInf(true) {
 			maxfor(&z.unscaled, c.Precision, +1)
-			return z.SetBigMantScale(&z.unscaled, -c.etop())
+			z.SetBigMantScale(&z.unscaled, -c.etop())
+			return true
 		}
-		return z.SetInf(false)
+		z.SetInf(false)
+		return true
 	}
 
 	// Every other result is irrational and needs guard digits.
 	if c.Precision > MaxPrecision-constGuard {
-		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+		c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+		return true
 	}
 
 	// Just below 1 the spacing is ten times finer than just above it.
 	// For negative x, exp(x) > 1 + x, so half a unit is safe.
-	lim := z
-	if lim == x {
-		lim = getDec(c)
-		defer putDec(lim)
-	}
 	limit := int64(9)
 	if x.Signbit() {
 		limit = 5
 	}
-	lim.SetMantScale(limit, c.Precision+1)
-	if x.CmpAbs(lim) <= 0 {
+	if x.adjusted() <= -c.Precision && x.CmpAbs(New(limit, c.Precision+1)) <= 0 {
 		z.Context.Conditions |= Rounded | Inexact
 		// A nonzero argument places exp(x) strictly on one side of
 		// one, even when the nearest result is indistinguishable.
@@ -1013,7 +783,8 @@ func (c Context) exp(z, x *Big) *Big {
 			}
 			if !c.RoundingMode.needsInc(9, 1, true) {
 				maxfor(&z.unscaled, c.Precision, +1)
-				return z.SetBigMantScale(&z.unscaled, c.Precision)
+				z.SetBigMantScale(&z.unscaled, c.Precision)
+				return true
 			}
 		} else {
 			// The truncated result is 1 at precision one and 1.0... otherwise.
@@ -1023,58 +794,64 @@ func (c Context) exp(z, x *Big) *Big {
 			}
 			if c.RoundingMode.needsInc(last, -1, true) {
 				arith.Add(&z.unscaled, arith.BigPow10(uint64(c.Precision-1)), 1)
-				return z.SetBigMantScale(&z.unscaled, c.Precision-1)
+				z.SetBigMantScale(&z.unscaled, c.Precision-1)
+				return true
 			}
 		}
-		return z.SetMantScale(1, 0)
+		z.SetMantScale(1, 0)
+		return true
 	}
 
-	if x.IsInt() {
-		if v, ok := x.Uint64(); ok && v == 1 {
-			// e ** 1 = e. Keep guard digits for the final rounding.
-			return (Context{Precision: c.Precision + 8}).e(z)
-		}
-	}
+	return false
+}
 
-	// Keep the original argument for retries, reusing the temporary
-	// that was needed for the small-argument check when z == x.
-	if z == x {
-		x = lim.Copy(x)
+func (c Context) exp(z, x *Big) *Big {
+	if c.expRange(z, x) {
+		return z
 	}
-	old := z.Context.Conditions
 	work := c
-	work.Clamp = false // applies only to the final result
-	// Go mode would carry every digit through the recurrence.
-	work.OperatingMode = GDA
-	for {
-		// exp(x) = exp(x / 10^t) ^ (10^t)
-		z.Copy(x)
-		z.exp -= t
-		z.Context.Conditions = 0
-		work.expLarge(z, t)
-		// If the result overflows to the largest number, more digits only
-		// append nines to it.
-		saturated := z.Context.Conditions&Overflow != 0
-		z.Context.Conditions |= old
-		if saturated || !c.expNeedsRefinement(z, work.Precision) {
+	work.Precision += max(x.adjusted(), -1) + 9
+	work.OperatingMode = GDA // no panic
+	if z.invalidContext(work) {
+		return z
+	}
+	if x.compact == 1 && x.exp == 0 && !x.Signbit() {
+		// e ** 1 = e. Keep guard digits for the final rounding.
+		z.Context.Conditions |= Inexact | Rounded
+		return (Context{Precision: c.Precision + 8}).e(z)
+	}
+
+	// Keep the original argument for retries.
+	if z == x {
+		x = getDec(c).Copy(x)
+		defer putDec(x)
+	}
+	z.Context.Conditions |= Inexact | Rounded
+	for prec := c.Precision; ; {
+		approxExp(z, x, prec+6)
+		if c.settled(z, prec+5) || !c.expNeedsRefinement(z, prec) {
+			if z.adjusted() < c.emin() {
+				// The discarded digits of z can be zero, but those of
+				// the exact result cannot.
+				z.Context.Conditions |= Subnormal | Underflow
+			}
 			return z
 		}
 
 		// For nonzero decimal x, exp(x) cannot lie on a decimal rounding boundary.
 		// Double the guard budget until the rounding decision is stable.
-		extra := work.Precision - c.Precision + 8
-		if work.Precision > MaxPrecision-extra-t-8 {
+		extra := prec - c.Precision + 8
+		if prec > MaxPrecision-extra-32 {
 			return c.OperatingMode.setNaN(z, InsufficientStorage|InvalidOperation, qnan, exp)
 		}
-		work.Precision += extra
-		z.Context.Conditions = old
+		prec += extra
 	}
 }
 
 // expNeedsRefinement checks whether perturbing the approximation can
 // change the rounded result. For directed modes the boundary is a
-// representable number. For nearest modes it is a midpoint. Allow for
-// error in the last few of expLarge's eight guard digits.
+// representable number. For nearest modes it is a midpoint. Allow for an
+// error of 10**-5 units in the last of prec digits.
 func (c Context) expNeedsRefinement(z *Big, prec int) bool {
 	if !z.IsFinite() || z.isZero() || z.adjusted() < c.etiny()-1 {
 		return false
@@ -1085,182 +862,6 @@ func (c Context) expNeedsRefinement(z *Big, prec int) bool {
 	work.Sub(&lo, z, delta)
 	work.Add(&hi, z, delta)
 	return c.Round(&lo).Cmp(c.Round(&hi)) != 0
-}
-
-// expSmall returns exp(z) using Horner's scheme.
-//
-// The algorithm is taken from "Variable precision exponential
-// function." by T. E. Hull and A. Abrham. 1986.
-// https://dl.acm.org/doi/10.1145/6497.6498
-func (c Context) expSmall(z *Big, t int) *Big {
-	p := c.Precision + t + 2
-	if p < 10 {
-		p = 10
-	}
-	c.Precision = p
-
-	pbyr := (arith.Length(uint64(p)) - 1) - (z.adjusted() + 1)
-	n := int(math.Ceil((1.435*float64(p) - 1.182) / float64(pbyr)))
-	if n < 3 {
-		n = 3
-	}
-
-	var tmp Big
-	var sum Big
-	sum.SetMantScale(1, 0) // sum := 1
-	for i := n - 1; i >= 1; i-- {
-		tmp.SetMantScale(int64(i), 0)
-		c.Quo(&tmp, z, &tmp)               // r/i
-		c.FMA(&sum, &sum, &tmp, one.get()) // sum = sum*(r/i) + 1
-	}
-	w, _ := arith.Pow10(uint64(t)) // t in [0, 19]
-	return c.powUint64(z, &sum, w)
-}
-
-// expLarge returns exp(z) using continued fractions.
-func (c Context) expLarge(z *Big, t int) *Big {
-	// Keep extra digits through the recurrence and exponentiation.
-	// Rounding the convergent too early can create a false midpoint.
-	c.Precision += t + 8
-	g := expg{
-		ctx: c,
-		z:   z,
-		pow: c.Mul(getDec(c), z, z),
-		t: Term{
-			A: getDec(c),
-			B: getDec(c),
-		},
-	}
-
-	c.Wallis(z, &g)
-
-	putDec(g.pow)
-	putDec(g.t.A)
-	putDec(g.t.B)
-
-	if t != 0 {
-		w, _ := arith.Pow10(uint64(t)) // t <= 19
-		c.powUint64(z, z, w)
-	}
-	return z
-}
-
-// expg is a Generator that computes exp(z).
-type expg struct {
-	ctx Context
-	z   *Big   // Input value
-	pow *Big   // z*z
-	m   uint64 // Term number
-	t   Term   // Term storage. Does not need to be manually set.
-}
-
-var _ Walliser = (*expg)(nil)
-
-func (e *expg) Context() Context {
-	return e.ctx
-}
-
-func (e *expg) Next() bool {
-	return true
-}
-
-func (e *expg) Wallis() (a, a1, b, b1, p, eps *Big) {
-	a = new(Big)
-	a1 = new(Big)
-	b = new(Big)
-	b1 = new(Big)
-	p = new(Big)
-	eps = New(1, e.ctx.Precision)
-	return a, a1, b, b1, p, eps
-}
-
-func (e *expg) Term() Term {
-	// exp(z) can be expressed as the following continued fraction
-	//
-	//     e^z = 1 +             2z
-	//               ------------------------------
-	//               2 - z +          z^2
-	//                       ----------------------
-	//                       6 +        z^2
-	//                           ------------------
-	//                           10 +     z^2
-	//                                -------------
-	//                                14 +   z^2
-	//                                     --------
-	//                                          ...
-	//
-	// (Khov, p 114)
-	//
-	// which can be represented as
-	//
-	//          2z    z^2 / 6    ∞
-	//     1 + ----- ---------   K ((a_m^z^2) / 1), z ∈ ℂ
-	//          2-z +    1     + m=3
-	//
-	// where
-	//
-	//     a_m = 1 / (4 * (2m - 3) * (2m - 1))
-	//
-	// which can be simplified to
-	//
-	//     a_m = 1 / (16 * (m-1)^2 - 4)
-	//
-	// (Cuyt, p 194).
-	//
-	// References:
-	//
-	// [Cuyt] - Cuyt, A.; Petersen, V.; Brigette, V.; Waadeland, H.; Jones, W.B.
-	// (2008). Handbook of Continued Fractions for Special Functions. Springer
-	// Netherlands. https://doi.org/10.1007/978-1-4020-6949-9
-	//
-	// [Khov] - Merkes, E. P. (1964). The Application of Continued Fractions and
-	// Their Generalizations to Problems in Approximation Theory
-	// (A. B. Khovanskii). SIAM Review, 6(2), 188–189.
-	// https://doi.org/10.1137/1006052
-
-	switch e.m {
-	// [0, 1]
-	case 0:
-		e.t.A.SetUint64(0)
-		e.t.B.SetUint64(1)
-	// [2z, 2-z]
-	case 1:
-		e.ctx.Mul(e.t.A, two.get(), e.z)
-		e.ctx.Sub(e.t.B, two.get(), e.z)
-	// [z^2/6, 1]
-	case 2:
-		e.ctx.Quo(e.t.A, e.pow, six.get())
-		e.t.B.SetUint64(1)
-	// [(1/(16((m-1)^2)-4))(z^2), 1]
-	default:
-		// maxM is the largest m value we can use to compute 4(2m - 3)(2m - 1)
-		// using unsigned integers.
-		const maxM = 1 << 30
-
-		// 4(2m - 3)(2m - 1) ≡ 16(m - 1)^2 - 4
-		if e.m <= maxM {
-			e.t.A.SetUint64(16*((e.m-1)*(e.m-1)) - 4)
-		} else {
-			e.t.A.SetUint64(e.m - 1)
-
-			// (m-1)^2
-			e.ctx.Mul(e.t.A, e.t.A, e.t.A)
-
-			// 16 * (m-1)^2 - 4 = 16 * (m-1)^2 + (-4)
-			e.ctx.FMA(e.t.A, sixteen.get(), e.t.A, negFour.get())
-		}
-
-		// 1 / (16 * (m-1)^2 - 4)
-		e.ctx.Quo(e.t.A, one.get(), e.t.A)
-
-		// (1 / (16 * (m-1)^2 - 4)) * (z^2)
-		e.ctx.Mul(e.t.A, e.t.A, e.pow)
-
-		// e.t.B is set to 1 inside case 2.
-	}
-
-	e.m++
-	return e.t
 }
 
 // Floor sets z to the greatest integer value less than or equal
@@ -1452,8 +1053,7 @@ func (c Context) logRounded(z, x *Big, ten bool) *Big {
 	}
 	c = c.halfEven()
 	if v := c.roundApprox(z, func(v *Big, digits int) {
-		ctx := Context{Precision: digits + 3}
-		ctx.log(v, x, ten)
+		approxLog(v, x, digits+1, ten)
 		v.Context.Conditions |= Inexact | Rounded // even for a cached constant
 	}); v != nil {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
@@ -1513,356 +1113,6 @@ func (c Context) logSpecials(z, x *Big) bool {
 		return true
 	}
 	return false
-}
-
-// log set z to log(x), or log10(x) if ten.
-func (c Context) log(z, x *Big, ten bool) *Big {
-	if x.IsInt() {
-		if v, ok := x.Uint64(); ok {
-			switch v {
-			case 1:
-				// ln 1 = 0
-				return z.SetMantScale(0, 0)
-			case 10:
-				// Specialized function.
-				return c.ln10(z)
-			}
-		}
-	}
-
-	// The caller applies the requested exponent limits.
-	// The reduced logarithm and the base conversion can need a wider range.
-	c.MinScale, c.MaxScale = 0, 0
-	c.MinScaleSet, c.MaxScaleSet = false, false
-
-	// Argument reduction:
-	// Given
-	//    ln(a) = ln(b) + ln(c), where a = b * c
-	// Given
-	//    x = m * 10**n, where x ∈ ℝ
-	// Reduce x (as y) so that
-	//    0.5 <= y < 5.01
-	// And create p so that
-	//    x = y * 10**p
-	// Compute
-	//    log(y) + p*log(10)
-
-	// At ~750 digits of precision, continued fractions become
-	// faster.
-	small := c.precision() < 750
-	if ten || !small {
-		c.Precision = c.precision() + arith.Length(uint64(c.precision()+x.Precision())) + 5
-	}
-
-	var p int64
-	if small {
-		p = c.logSmall(z, x)
-	} else {
-		p = c.logLarge(z, x)
-	}
-
-	if p != 0 || ten {
-		wctx := c
-		wctx.Precision = c.precision() + 1
-		t := wctx.ln10(getDec(c))
-
-		// Avoid doing unnecessary work.
-		switch p {
-		case 0:
-			// OK
-		case -1:
-			wctx.Sub(z, z, t) // (-1 * t) + z = -t + z = z - t
-		case 1:
-			wctx.Add(z, t, z) // (+1 * t) + z = t + z
-		default:
-			tmp := getDec(c)
-			tmp.SetMantScale(p, 0)
-			wctx.FMA(z, tmp, t, z)
-			putDec(tmp)
-		}
-
-		// We're calculating log10(x):
-		//    log10(x) = log(x) / log(10)
-		if ten {
-			wctx.Quo(z, z, t)
-		}
-		putDec(t)
-	}
-
-	z.Context.Conditions |= Inexact | Rounded
-	return z
-}
-
-// logSmall sets z = ln(x) for "small" precisions.
-//
-// The algorithm comes from libmpdec, which is under the BSD
-// 2-clause license.
-func (c Context) logSmall(z, x *Big) int64 {
-	v := getDec(c).Copy(x)
-
-	d := getmsd(v, 3)
-	if d < 10 {
-		d *= 10
-	}
-	if d < 100 {
-		d *= 10
-	}
-	d -= 100
-
-	xp := x.Precision()
-	xs := x.exp
-
-	z.SetMantScale(int64(lnapprox[d]), 3)
-
-	var k int
-	if d <= 400 {
-		v.exp = -(xp - 1)
-		k = xs + xp - 1
-	} else {
-		v.exp = -xp
-		k = xs + xp
-		z.CopyNeg(z)
-	}
-
-	prec := c.precision() + 2
-
-	tmp := getDec(c)
-
-	if k == 0 && (d <= 15 || d >= 800) {
-		maxCtx.Sub(tmp, v, one.get())
-		if tmp.IsNaN(0) {
-			putDec(v)
-			putDec(tmp)
-
-			z.Context.Conditions |= Inexact | Rounded
-			c.OperatingMode.setNaN(z, 0, qnan, 0)
-			return 0
-		}
-		cmp := v.Cmp(one.get())
-		if cmp < 0 {
-			tmp.exp++
-		}
-		if tmp.adjusted() < c.etiny() {
-			m := int64(1)
-			if cmp < 0 {
-				m = -1
-			}
-			z.SetMantScale(m, c.etiny()-1)
-		}
-		tmp.exp--
-		if tmp.adjusted() < 0 {
-			prec -= tmp.adjusted()
-		}
-	}
-
-	s := sched(2, prec)
-	for i := len(s) - 1; i >= 0; i-- {
-		vctx := c
-		vctx.Precision = 2*s[i] + 3
-		vctx.RoundingMode = ToZero
-
-		z.form ^= signbit
-		vctx.exp(tmp, z)
-		z.form ^= signbit
-
-		if tmp.Precision() > vctx.Precision {
-			vctx.Round(tmp)
-		}
-		vctx.Mul(tmp, tmp, v)
-
-		maxCtx.Sub(tmp, tmp, one.get())
-		maxCtx.Add(z, z, tmp)
-		if !z.IsFinite() {
-			break
-		}
-	}
-
-	if k != 0 {
-		wctx := Context{Precision: prec + 1}
-		v = wctx.ln10(v)
-		tmp.SetMantScale(int64(k), 0)
-		maxCtx.Mul(v, v, tmp)
-		maxCtx.Add(z, z, v)
-	}
-
-	putDec(v)
-	putDec(tmp)
-	return 0
-}
-
-var lnapprox = []uint16{
-	// index 0 - 400: log((i+100)/100) * 1000
-	0, 10, 20, 30, 39, 49, 58, 68, 77, 86, 95, 104, 113, 122, 131, 140, 148, 157,
-	166, 174, 182, 191, 199, 207, 215, 223, 231, 239, 247, 255, 262, 270, 278,
-	285, 293, 300, 308, 315, 322, 329, 336, 344, 351, 358, 365, 372, 378, 385,
-	392, 399, 406, 412, 419, 425, 432, 438, 445, 451, 457, 464, 470, 476, 482,
-	489, 495, 501, 507, 513, 519, 525, 531, 536, 542, 548, 554, 560, 565, 571,
-	577, 582, 588, 593, 599, 604, 610, 615, 621, 626, 631, 637, 642, 647, 652,
-	658, 663, 668, 673, 678, 683, 688, 693, 698, 703, 708, 713, 718, 723, 728,
-	732, 737, 742, 747, 751, 756, 761, 766, 770, 775, 779, 784, 788, 793, 798,
-	802, 806, 811, 815, 820, 824, 829, 833, 837, 842, 846, 850, 854, 859, 863,
-	867, 871, 876, 880, 884, 888, 892, 896, 900, 904, 908, 912, 916, 920, 924,
-	928, 932, 936, 940, 944, 948, 952, 956, 959, 963, 967, 971, 975, 978, 982,
-	986, 990, 993, 997, 1001, 1004, 1008, 1012, 1015, 1019, 1022, 1026, 1030,
-	1033, 1037, 1040, 1044, 1047, 1051, 1054, 1058, 1061, 1065, 1068, 1072, 1075,
-	1078, 1082, 1085, 1089, 1092, 1095, 1099, 1102, 1105, 1109, 1112, 1115, 1118,
-	1122, 1125, 1128, 1131, 1135, 1138, 1141, 1144, 1147, 1151, 1154, 1157, 1160,
-	1163, 1166, 1169, 1172, 1176, 1179, 1182, 1185, 1188, 1191, 1194, 1197, 1200,
-	1203, 1206, 1209, 1212, 1215, 1218, 1221, 1224, 1227, 1230, 1233, 1235, 1238,
-	1241, 1244, 1247, 1250, 1253, 1256, 1258, 1261, 1264, 1267, 1270, 1273, 1275,
-	1278, 1281, 1284, 1286, 1289, 1292, 1295, 1297, 1300, 1303, 1306, 1308, 1311,
-	1314, 1316, 1319, 1322, 1324, 1327, 1330, 1332, 1335, 1338, 1340, 1343, 1345,
-	1348, 1351, 1353, 1356, 1358, 1361, 1364, 1366, 1369, 1371, 1374, 1376, 1379,
-	1381, 1384, 1386, 1389, 1391, 1394, 1396, 1399, 1401, 1404, 1406, 1409, 1411,
-	1413, 1416, 1418, 1421, 1423, 1426, 1428, 1430, 1433, 1435, 1437, 1440, 1442,
-	1445, 1447, 1449, 1452, 1454, 1456, 1459, 1461, 1463, 1466, 1468, 1470, 1472,
-	1475, 1477, 1479, 1482, 1484, 1486, 1488, 1491, 1493, 1495, 1497, 1500, 1502,
-	1504, 1506, 1509, 1511, 1513, 1515, 1517, 1520, 1522, 1524, 1526, 1528, 1530,
-	1533, 1535, 1537, 1539, 1541, 1543, 1545, 1548, 1550, 1552, 1554, 1556, 1558,
-	1560, 1562, 1564, 1567, 1569, 1571, 1573, 1575, 1577, 1579, 1581, 1583, 1585,
-	1587, 1589, 1591, 1593, 1595, 1597, 1599, 1601, 1603, 1605, 1607, 1609,
-	// index 401 - 899: -log((i+100)/1000) * 1000
-	691, 689, 687, 685, 683, 681, 679, 677, 675, 673, 671, 669, 668, 666, 664,
-	662, 660, 658, 656, 654, 652, 650, 648, 646, 644, 642, 641, 639, 637, 635,
-	633, 631, 629, 627, 626, 624, 622, 620, 618, 616, 614, 612, 611, 609, 607,
-	605, 603, 602, 600, 598, 596, 594, 592, 591, 589, 587, 585, 583, 582, 580,
-	578, 576, 574, 573, 571, 569, 567, 566, 564, 562, 560, 559, 557, 555, 553,
-	552, 550, 548, 546, 545, 543, 541, 540, 538, 536, 534, 533, 531, 529, 528,
-	526, 524, 523, 521, 519, 518, 516, 514, 512, 511, 509, 508, 506, 504, 502,
-	501, 499, 498, 496, 494, 493, 491, 489, 488, 486, 484, 483, 481, 480, 478,
-	476, 475, 473, 472, 470, 468, 467, 465, 464, 462, 460, 459, 457, 456, 454,
-	453, 451, 449, 448, 446, 445, 443, 442, 440, 438, 437, 435, 434, 432, 431,
-	429, 428, 426, 425, 423, 422, 420, 419, 417, 416, 414, 412, 411, 410, 408,
-	406, 405, 404, 402, 400, 399, 398, 396, 394, 393, 392, 390, 389, 387, 386,
-	384, 383, 381, 380, 378, 377, 375, 374, 372, 371, 370, 368, 367, 365, 364,
-	362, 361, 360, 358, 357, 355, 354, 352, 351, 350, 348, 347, 345, 344, 342,
-	341, 340, 338, 337, 336, 334, 333, 331, 330, 328, 327, 326, 324, 323, 322,
-	320, 319, 318, 316, 315, 313, 312, 311, 309, 308, 306, 305, 304, 302, 301,
-	300, 298, 297, 296, 294, 293, 292, 290, 289, 288, 286, 285, 284, 282, 281,
-	280, 278, 277, 276, 274, 273, 272, 270, 269, 268, 267, 265, 264, 263, 261,
-	260, 259, 258, 256, 255, 254, 252, 251, 250, 248, 247, 246, 245, 243, 242,
-	241, 240, 238, 237, 236, 234, 233, 232, 231, 229, 228, 227, 226, 224, 223,
-	222, 221, 219, 218, 217, 216, 214, 213, 212, 211, 210, 208, 207, 206, 205,
-	203, 202, 201, 200, 198, 197, 196, 195, 194, 192, 191, 190, 189, 188, 186,
-	185, 184, 183, 182, 180, 179, 178, 177, 176, 174, 173, 172, 171, 170, 168,
-	167, 166, 165, 164, 162, 161, 160, 159, 158, 157, 156, 154, 153, 152, 151,
-	150, 148, 147, 146, 145, 144, 143, 142, 140, 139, 138, 137, 136, 135, 134,
-	132, 131, 130, 129, 128, 127, 126, 124, 123, 122, 121, 120, 119, 118, 116,
-	115, 114, 113, 112, 111, 110, 109, 108, 106, 105, 104, 103, 102, 101, 100,
-	99, 98, 97, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 84, 83, 82, 81, 80, 79,
-	78, 77, 76, 75, 74, 73, 72, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59,
-	58, 57, 56, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39,
-	38, 37, 36, 35, 34, 33, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19,
-	18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
-}
-
-func sched(init, max int) []int {
-	if max < 2 || init < 2 {
-		panic("bad input")
-	}
-	if max <= init {
-		return nil
-	}
-	list := make([]int, 64)
-	k := max
-	for i := range list {
-		k = (k + 2) / 2
-		list[i] = k
-		i++
-		if k <= init {
-			list = list[:i]
-			break
-		}
-	}
-	return list
-}
-
-func (c Context) logLarge(z, x *Big) int64 {
-	// Center the reduced mantissa around one. In particular, keep
-	// values immediately below one in place so the final addition
-	// does not subtract two nearly identical approximations to ln(10).
-	p := int64(x.adjusted())
-	y := new(Big).Copy(x)
-	y.exp = 1 - x.Precision()
-	if getmsd(y, 1) >= 5 {
-		y.exp--
-		p++
-	}
-
-	// Continued fraction algorithm is for log(1+x)
-	c.Sub(y, y, one.get())
-	g := lgen{
-		ctx: c,
-		pow: c.Mul(new(Big), y, y),
-		z2:  c.Add(new(Big), y, two.get()),
-		k:   -1,
-		t:   Term{A: new(Big), B: new(Big)},
-	}
-	c.Quo(z, c.Mul(y, y, two.get()), c.Wallis(z, &g))
-	return p
-}
-
-type lgen struct {
-	ctx Context
-	pow *Big // z*z
-	z2  *Big // z+2
-	k   int64
-	t   Term
-}
-
-func (l *lgen) Context() Context {
-	return l.ctx
-}
-
-func (l *lgen) Wallis() (a, a1, b, b1, p, eps *Big) {
-	a = WithContext(l.ctx)
-	a1 = WithContext(l.ctx)
-	b = WithContext(l.ctx)
-	b1 = WithContext(l.ctx)
-	p = WithContext(l.ctx)
-	eps = New(1, l.ctx.Precision)
-	return a, a1, b, b1, p, eps
-}
-
-func (a *lgen) Next() bool {
-	return true
-}
-
-func (a *lgen) Term() Term {
-	// log(z) can be expressed as the following continued fraction:
-	//
-	//          2z      1^2 * z^2   2^2 * z^2   3^2 * z^2   4^2 * z^2
-	//     ----------- ----------- ----------- ----------- -----------
-	//      1 * (2+z) - 3 * (2+z) - 5 * (2+z) - 7 * (2+z) - 9 * (2+z) - ···
-	//
-	// (Cuyt, p 271).
-	//
-	// References:
-	//
-	// [Cuyt] - Cuyt, A.; Petersen, V.; Brigette, V.; Waadeland, H.; Jones, W.B.
-	// (2008). Handbook of Continued Fractions for Special Functions. Springer
-	// Netherlands. https://doi.org/10.1007/978-1-4020-6949-9
-
-	a.k += 2
-	if a.k != 1 {
-		a.t.A.SetMantScale(-((a.k / 2) * (a.k / 2)), 0)
-		a.ctx.Mul(a.t.A, a.t.A, a.pow)
-	}
-	a.t.B.SetMantScale(a.k, 0)
-	a.ctx.Mul(a.t.B, a.t.B, a.z2)
-	return a.t
-}
-
-// ln10 sets z to log(10) and returns z. The result may have more digits
-// than the precision of c.
-func (c Context) ln10(z *Big) *Big {
-	prec := c.precision()
-	if prec <= constPrec {
-		// Copy takes 1/2 the time as ctx.Set since there's no rounding and in
-		// most of our algorithms we just need >= prec.
-		return z.Copy(_Ln10.get())
-	}
-	return Context{Precision: prec}.Set(z, splitLn10.get(prec+constMargin))
 }
 
 // Mul sets z to x * y and returns z.
@@ -2370,6 +1620,12 @@ func (c Context) powUint64(z, x *Big, y uint64) *Big {
 
 // powDec sets z = x**y for a decimal y.
 func (c Context) powDec(z, x, y *Big) *Big {
+	// The result is irrational or rounded, and its logarithm needs up to
+	// powGuard more digits.
+	const powGuard = 5 + 22
+	if c.precision() > MaxPrecision-constGuard-powGuard {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
 	if z == y {
 		y = getDec(c).Copy(y)
 		defer putDec(y)
@@ -2380,13 +1636,17 @@ func (c Context) powDec(z, x, y *Big) *Big {
 		defer putDec(x)
 	}
 
-	// Intermediate logarithms and products may lie outside the
-	// final exponent range even when the power is close to one.
-	work := c
-	work.MinScale, work.MaxScale = 0, 0
-	work.MinScaleSet, work.MaxScaleSet = false, false
-	work.Precision = c.precision() + 4 + 19
-	work.Exp(z, work.Mul(z, y, work.Log(z, x)))
+	// Each integer digit of y*log(x) requires another digit of log(x). An
+	// exponent with more than 19 digits overflows or underflows, however.
+	// Intermediate results may lie outside the exponent range of c.
+	digits := y.adjusted() + 1 + arith.Length(3*uint64(arith.Abs(int64(x.adjusted())))+3)
+	work := Context{Precision: c.precision() + 5 + max(0, min(digits, 22))}
+	work.Mul(z, y, approxLog(z, x, work.Precision, false))
+	work.Precision = c.precision() + 5
+	if !work.expRange(z, z) {
+		work.fix(approxExp(z, z, work.Precision))
+	}
+	z.Context.Conditions |= Inexact | Rounded
 	if neg && z.IsFinite() {
 		z.CopyNeg(z)
 	}
@@ -3519,14 +2779,6 @@ func (c Context) Sqrt(z, x *Big) *Big {
 	}
 	c.RoundingMode = ToNearestEven
 	return c.fix(z.SetBigMantScale(&root, -exp))
-}
-
-// sqrt3 sets z to sqrt(3) and returns z.
-func (c Context) sqrt3(z *Big) *Big {
-	if c.Precision <= constPrec {
-		return c.Set(z, _Sqrt3.get())
-	}
-	return c.Set(z, splitSqrt3.get(c.Precision+constMargin))
 }
 
 // Set sets z to x and returns z.
