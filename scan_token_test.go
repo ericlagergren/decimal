@@ -52,6 +52,28 @@ func TestScanInvalidToken(t *testing.T) {
 	}
 }
 
+func TestScanOutOfRange(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want Condition
+	}{
+		{"1e99999999999999999999", Overflow},
+		{"-1e99999999999999999999", Overflow},
+		{"1e-99999999999999999999", Underflow},
+		{"0e99999999999999999999", Clamped},
+	} {
+		x := New(42, 0)
+		n, err := fmt.Sscan(tc.in, x)
+		got, ok := err.(Condition)
+		if n != 0 || !ok || got&tc.want == 0 || x.String() != "42" || x.Context.Conditions != 0 {
+			t.Errorf("Sscan(%q) = %d, %v, %s (%v), want %v and an unchanged value", tc.in, n, err, x, x.Context.Conditions, tc.want)
+		}
+		if text := new(Big).UnmarshalText([]byte(tc.in)); text != err {
+			t.Errorf("UnmarshalText(%q) = %v, but Sscan returned %v", tc.in, text, err)
+		}
+	}
+}
+
 func TestRegexpInfinity(t *testing.T) {
 	full := regexp.MustCompile("^(?:" + Regexp.String() + ")$")
 	for _, s := range []string{"Inf", "+Inf", "-inf", "Infinity", "-INFINITY", "+Infinity", "Infinfinity", "Infinit", "++Inf"} {

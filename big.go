@@ -1497,7 +1497,8 @@ func (x *Big) Scale() int {
 	return -x.exp
 }
 
-// Scan implements fmt.Scanner.
+// Scan implements fmt.Scanner. If the token is not a number, or one whose
+// exponent is out of range, Scan returns the Condition without changing z.
 func (z *Big) Scan(state fmt.ScanState, verb rune) error {
 	// Leave whitespace and punctuation for fmt to match. A sign belongs
 	// to the token only at the start or immediately after an exponent mark.
@@ -1525,11 +1526,10 @@ func (z *Big) Scan(state fmt.ScanState, verb rune) error {
 	if err := v.parse(token); err != nil {
 		return err
 	}
-	if v.Context.Conditions&ConversionSyntax != 0 {
-		return ConversionSyntax
+	if v.Context.Conditions != 0 {
+		return v.Context.Conditions
 	}
 	z.Copy(&v)
-	z.Context.Conditions |= v.Context.Conditions
 	return nil
 }
 

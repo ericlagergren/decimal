@@ -4,6 +4,7 @@ package debug
 import (
 	"bytes"
 	"math"
+	"strings"
 )
 
 type Term struct {
@@ -39,26 +40,26 @@ func Dump(t []Term) string {
 	var (
 		buf    bytes.Buffer
 		lpad   int
-		spaces = bytes.Repeat([]byte{' '}, length)
 		dashes = bytes.Repeat([]byte{'-'}, length)
 	)
+	pad := func(n int) { buf.WriteString(strings.Repeat(" ", n)) }
 	for _, m := range t[:max] {
 		a, b := m.A, m.B
 
-		buf.Write(spaces[:lpad])
+		pad(lpad)
 
-		neg := a[0] == '-'
+		neg := strings.HasPrefix(a, "-")
 		if neg {
 			a = a[1:]
 		}
 
 		half := int(round(float64(len(b)+length)/2.0) + round(float64(len(a))/2))
-		buf.Write(spaces[:half])
+		pad(half)
 		buf.WriteString(a)
-		buf.Write(spaces[:half])
+		pad(half)
 		buf.WriteByte('\n')
 
-		buf.Write(spaces[:lpad])
+		pad(lpad)
 		buf.WriteString(b)
 		if neg {
 			buf.WriteString(" - ")
@@ -73,7 +74,7 @@ func Dump(t []Term) string {
 	}
 
 	if max < len(t) {
-		buf.Write(spaces[:lpad])
+		pad(lpad)
 		buf.WriteString(t[max].B)
 		buf.WriteString(" + ")
 		buf.WriteString(ddots)
