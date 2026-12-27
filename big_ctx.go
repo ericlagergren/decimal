@@ -1343,8 +1343,8 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 			arith.MulBigPow10(&tmp, &tmp, uint64(q.exp-exp))
 			sum.Mul(&root, &root)
 			sum.Add(&sum, tmp.Mul(&tmp, &tmp))
-			root.Sqrt(&sum)
-			tail = tmp.Mul(&root, &root).Cmp(&sum) != 0
+			arith.SqrtRem(&root, &tmp, &sum)
+			tail = tmp.Sign() != 0
 		}
 	}
 
@@ -1361,7 +1361,7 @@ func (c Context) Hypot(z, p, q *Big) *Big {
 				arith.MulBigPow10(&root, &root, uint64(n))
 			} else {
 				arith.MulBigPow10(&sum, &sum, 2*uint64(n))
-				root.Sqrt(&sum)
+				arith.SqrtRem(&root, &tmp, &sum)
 			}
 			exp -= n
 		}
@@ -3431,7 +3431,7 @@ func (c Context) Sqrt(z, x *Big) *Big {
 
 	// Write x as n * 10^(2*ideal). Try the preferred exponent first
 	// so exact roots retain their trailing zeros.
-	var n, root, square big.Int
+	var n, root, rem big.Int
 	if x.isCompact() {
 		n.SetUint64(x.compact)
 	} else {
@@ -3440,8 +3440,11 @@ func (c Context) Sqrt(z, x *Big) *Big {
 	if x.exp&1 != 0 {
 		n.Mul(&n, cst.TenInt)
 	}
-	root.Sqrt(&n)
-	exact := square.Mul(&root, &root).Cmp(&n) == 0
+	exact := !arith.NotSquare(&n)
+	if exact || exp >= ideal {
+		arith.SqrtRem(&root, &rem, &n)
+		exact = rem.Sign() == 0
+	}
 	if exact && exp <= ideal {
 		return c.fix(z.SetBigMantScale(&root, -ideal))
 	}
@@ -3454,23 +3457,19 @@ func (c Context) Sqrt(z, x *Big) *Big {
 	if exp > ideal {
 		// Discard whole digits. A half followed by any fractional
 		// part of the root is strictly above the midpoint.
-		var scale, rem big.Int
-		scale.Exp(cst.TenInt, big.NewInt(int64(exp-ideal)), nil)
-		root.QuoRem(&root, &scale, &rem)
-		cmp := rem.Lsh(&rem, 1).Cmp(&scale)
+		scale := arith.BigPow10(uint64(exp - ideal))
+		root.QuoRem(&root, scale, &rem)
+		cmp := rem.Lsh(&rem, 1).Cmp(scale)
 		up = cmp > 0 || cmp == 0 && (!exact || root.Bit(0) != 0)
 		exact = exact && rem.Sign() == 0
 	} else {
 		if exp < ideal {
-			var scale big.Int
-			scale.Exp(cst.TenInt, big.NewInt(int64(2*(ideal-exp))), nil)
-			n.Mul(&n, &scale)
-			root.Sqrt(&n)
-			square.Mul(&root, &root)
+			arith.MulBigPow10(&n, &n, uint64(2*(ideal-exp)))
+			arith.SqrtRem(&root, &rem, &n)
 		}
 		// For integer n and q = floor(sqrt(n)), n > (q+1/2)^2
 		// iff n - q^2 > q. Equality at the midpoint is impossible.
-		up = n.Sub(&n, &square).Cmp(&root) > 0
+		up = rem.Cmp(&root) > 0
 	}
 	if up {
 		root.Add(&root, cst.OneInt)
