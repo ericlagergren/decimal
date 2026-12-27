@@ -1,7 +1,6 @@
 package decimal
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"math"
@@ -193,7 +192,7 @@ func (z *Big) scanForm(r *byteScanner) (form, error) {
 		wide = append(wide, ch)
 	}
 	if wide != nil {
-		z.unscaled.SetString(string(wide), 10)
+		arith.SetDigits(&z.unscaled, wide)
 		payload = c.Inflated
 	} else if payload == c.Inflated {
 		// MaxUint64 is itself a valid diagnostic.
@@ -236,86 +235,76 @@ func (z *Big) scanInfinity(r *byteScanner) (form, error) {
 	return inf, nil
 }
 
-func (z *Big) scanMant(r *byteScanner) (err error) {
-	buf := make([]byte, 0, 20)
-	seenDot := false
-	dot := 0
-	big := false
-
+// scanMant sets the coefficient, precision and exponent of z, which is zero,
+// from the digits before the exponent mark or the end of the input.
+func (z *Big) scanMant(r *byteScanner) error {
+	b := r.b[r.i:]
+	end, dot := 0, -1
+	var x uint64 // wraps around if there are too many digits
 Loop:
-	for {
-		ch, err := r.ReadByte()
-		if err != nil {
-			if err == io.EOF {
-				break Loop
-			}
-			return err
-		}
-
-		// Common case.
-		if ch >= '0' && ch <= '9' {
-			buf = append(buf, ch)
-
-			if !big {
-				d := ch - '0'
-				if d >= 10 {
-					return ConversionSyntax
-				}
-				const cutoff = math.MaxUint64/10 + 1
-				if z.compact >= cutoff {
-					big = true
-					continue
-				}
-				z.compact *= 10
-
-				if z.compact+uint64(d) < z.compact {
-					big = true
-					continue
-				}
-				z.compact += uint64(d)
-			}
+	for ; end < len(b); end++ {
+		ch := b[end]
+		if d := ch - '0'; d <= 9 {
+			x = x*10 + uint64(d)
 			continue
 		}
-
 		switch ch {
 		case '.':
-			if seenDot {
+			if dot >= 0 {
 				// Found two dots.
 				return ConversionSyntax
 			}
-			seenDot = true
-			dot = len(buf)
+			dot = end
 		case 'e', 'E':
-			// Hit the exponent: we're done here.
-			if err := r.UnreadByte(); err != nil {
-				return err
-			}
 			break Loop
 		default:
 			return ConversionSyntax
 		}
 	}
+	r.i += end
 
+	digits := b[:end]
+	n := end
+	if dot >= 0 {
+		n-- // the dot
+		z.exp = -(n - dot)
+	}
 	// A lone "." has no digits. The numeric grammar requires at least one.
-	if len(buf) == 0 {
+	if n == 0 {
 		return ConversionSyntax
 	}
-
-	if big || z.compact == c.Inflated {
-		// Overflow implies at least one nonzero digit. Count the digits
-		// directly instead of constructing a power of ten in BigLength.
-		// Keep the original buffer length for the scale below.
-		digits := bytes.TrimLeft(buf, "0")
-		arith.SetDigits(&z.unscaled, digits)
-		z.compact = c.Inflated
-		z.precision = len(digits)
-	} else {
-		z.precision = arith.Length(z.compact)
+	if n < arith.MaxLength {
+		z.compact = x
+		z.precision = arith.Length(x)
+		return nil
 	}
 
-	if seenDot {
-		z.exp = -(len(buf) - dot)
+	// Remove the leading zeros and then the dot, if it is still there.
+	for len(digits) > 0 && (digits[0] == '0' || digits[0] == '.') {
+		if digits[0] == '.' {
+			dot = -1
+		}
+		digits = digits[1:]
 	}
+	if dot >= 0 {
+		dot -= end - len(digits)
+		var short [64]byte
+		joined := short[:0]
+		if len(digits) > len(short) {
+			joined = make([]byte, 0, len(digits))
+		}
+		joined = append(joined, digits[:dot]...)
+		digits = append(joined, digits[dot+1:]...)
+	}
+	const inflated = "18446744073709551615" // c.Inflated
+	if len(digits) < len(inflated) || len(digits) == len(inflated) && string(digits) < inflated {
+		z.compact = x
+		z.precision = arith.Length(x)
+		return nil
+	}
+	arith.SetDigits(&z.unscaled, digits)
+	z.compact = c.Inflated
+	z.precision = len(digits)
 	return nil
 }
 
@@ -409,23 +398,18 @@ func (z *Big) scanExponent(r *byteScanner) error {
 	return nil
 }
 
-// byteScanner is an io.ByteScanner over s, or over b if it is not nil. The
-// scan methods take this concrete type so that it does not escape to the heap.
+// byteScanner is an io.ByteScanner over b. The scan methods take this concrete
+// type so that it does not escape to the heap.
 type byteScanner struct {
-	s string
 	b []byte
 	i int // next byte to read
 }
 
 func (r *byteScanner) ReadByte() (c byte, err error) {
-	switch {
-	case r.b != nil && r.i < len(r.b):
-		c = r.b[r.i]
-	case r.b == nil && r.i < len(r.s):
-		c = r.s[r.i]
-	default:
+	if r.i >= len(r.b) {
 		return 0, io.EOF
 	}
+	c = r.b[r.i]
 	r.i++
 	return c, nil
 }

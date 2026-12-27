@@ -513,21 +513,22 @@ func cmpabs(x, y *Big) int {
 		return -arith.CmpShift(y.compact, x.compact, p)
 	}
 
-	xw, yw := x.unscaled.Bits(), y.unscaled.Bits()
+	// At least one operand is inflated. Scale the other into scratch
+	// space, since comparing must not modify either.
+	tmp := intPool.Get().(*[2]big.Int)
+	defer intPool.Put(tmp)
+	xb, yb := &x.unscaled, &y.unscaled
 	if x.isCompact() {
-		xw = arith.Words(x.compact)
+		xb = tmp[0].SetUint64(x.compact)
+	} else if y.isCompact() {
+		yb = tmp[0].SetUint64(y.compact)
 	}
-	if y.isCompact() {
-		yw = arith.Words(y.compact)
-	}
-
-	var tmp big.Int
 	if diff < 0 {
-		yw = arith.MulBigPow10(&tmp, tmp.SetBits(copybits(yw)), shift).Bits()
+		yb = arith.MulBigPow10(&tmp[1], yb, shift)
 	} else {
-		xw = arith.MulBigPow10(&tmp, tmp.SetBits(copybits(xw)), shift).Bits()
+		xb = arith.MulBigPow10(&tmp[1], xb, shift)
 	}
-	return arith.CmpBits(xw, yw)
+	return xb.CmpAbs(yb)
 }
 
 // CmpTotal compares x and y in a manner similar to the Big.Cmp,
@@ -714,6 +715,13 @@ func (x *Big) Float64() (f float64, ok bool) {
 		p, _ := arith.Pow10(uint64(-x.exp))
 		f = float64(x.compact) / float64(p)
 		ok = x.compact%(p>>uint(-x.exp)) == 0
+	case x.isCompact() && x.exp > 0:
+		if u, fits := arith.MulPow10(x.compact, uint64(x.exp)); fits {
+			f = float64(u)
+			ok = bits.Len64(u)-bits.TrailingZeros64(u) <= 53
+			break
+		}
+		fallthrough
 	default:
 		// Round the exact ratio once. Avoid filling the shared power
 		// cache when a long coefficient offsets a large negative exponent.
@@ -785,6 +793,11 @@ func (x *Big) Float(z *big.Float) *big.Float {
 // in the decimal number. Given %f, however, precision is the number of digits
 // following the radix.
 //
+// %f and %g write every zero between the digits and the radix, so the length of
+// the output is proportional to the exponent. Do not use them for untrusted
+// input without checking Scale. A number whose plain form is longer than the
+// largest int is written in scientific notation instead.
+//
 // Format honors all flags (such as '+' and ' ') in the same manner as the fmt
 // package, except for '#'. Unless used in conjunction with %v, %q, or %p, the
 // '#' flag will be ignored; decimals have no defined hexadeximal or octal
@@ -803,33 +816,29 @@ func (x *Big) Format(s fmt.State, c rune) {
 	} else if prec == 0 && c != 'f' && c != 'F' {
 		prec = 1 // like %g in the fmt package
 	}
-	width, hasWidth := s.Width()
-	if !hasWidth {
-		width = noWidth
+	width, _ := s.Width() // zero if not set
+
+	// Estimate the length of the output. The buffer still grows if a small
+	// precision or an enormous exponent makes the estimate too low.
+	size := x.Precision() + maxOverhead
+	if hasPrec {
+		size = max(size, prec+maxOverhead)
 	}
+	if (c == 'f' || c == 'g') && -shortFormat*8 < x.exp && x.exp < shortFormat*8 {
+		size += int(arith.Abs(int64(x.exp)))
+	}
+	size = max(size, width)
 
 	var (
 		hash    = s.Flag('#')
 		dash    = s.Flag('-')
 		lpZero  = s.Flag('0') && !dash && x.IsFinite()
-		lpSpace = width != noWidth && !dash && !lpZero
 		plus    = s.Flag('+')
 		space   = s.Flag(' ')
+		b       = make([]byte, 0, size)
 		f       = formatter{prec: prec}
 		e       = x.Context.OperatingMode.exponentMarker()
 	)
-
-	// If we need to left pad then we need to first write our
-	// string into an
-	// empty buffer.
-	tmpbuf := lpZero || lpSpace
-	if tmpbuf {
-		b := new(strings.Builder)
-		b.Grow(x.Precision())
-		f.w = b
-	} else {
-		f.w = stateWrapper{s}
-	}
 
 	if plus {
 		f.sign = '+'
@@ -842,7 +851,7 @@ func (x *Big) Format(s fmt.State, c rune) {
 	const noE = 0
 	switch c {
 	case 's', 'd':
-		f.format(x, normal, e)
+		b = f.append(b, x, normal, e)
 	case 'q':
 		// The fmt package's docs specify that the '+' flag
 		// "guarantee[s] ASCII-only output for %q (%+q)"
@@ -854,40 +863,64 @@ func (x *Big) Format(s fmt.State, c rune) {
 		if hash {
 			quote = '`'
 		}
-		f.WriteByte(quote)
-		f.format(x, normal, e)
-		f.WriteByte(quote)
+		b = append(b, quote)
+		b = f.append(b, x, normal, e)
+		b = append(b, quote)
 	case 'e', 'E':
-		f.format(x, sci, byte(c))
+		b = f.append(b, x, sci, byte(c))
 	case 'f', 'F':
+		if places := 0; x.IsFinite() {
+			if hasPrec {
+				places = prec
+			}
+			if !x.plainFits(places, hasPrec) {
+				f.prec = x.Precision()
+				b = f.append(b, x, sci, e)
+				break
+			}
+		}
 		if hasPrec && x.IsFinite() {
 			// %f's precision means "number of digits after the radix"
 			f.fixed = true
 			if x.isZero() {
 				f.prec = -prec // regardless of x's exponent
+			} else if x.exp >= 0 {
+				// Every digit is retained. Write the zeros separately
+				// instead of extending the coefficient with them.
+				f.prec = x.Precision()
+				b = f.append(b, x, plain, noE)
+				if prec > 0 {
+					b = append(b, '.')
+					b = appendRepeat(b, '0', prec)
+				}
+				break
 			} else if adj := x.exp + x.Precision(); adj > -prec {
 				f.prec = prec + adj
 			} else if x.Context.RoundingMode.needsInc(0, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
 				// Every significant digit is discarded, so the last
 				// retained digit is an implicit zero that rounds up.
-				f.writeSign(x.Signbit())
-				f.formatPlain([]byte{'1'}, -prec)
+				b = f.appendSign(b, x.Signbit())
+				b = f.appendPlain(b, []byte{'1'}, -prec)
 				break
 			} else {
 				f.prec = -prec
 			}
 		}
 
-		f.format(x, plain, noE)
+		b = f.append(b, x, plain, noE)
 	case 'g', 'G':
 		// %g's precision means "number of significant digits"
-		f.format(x, plain, noE)
+		if x.IsFinite() && !x.plainFits(max(prec-x.Precision(), 0), false) {
+			b = f.append(b, x, sci, e)
+			break
+		}
+		b = f.append(b, x, plain, noE)
 
 	// Make sure we return from the following two cases.
 	case 'v':
 		// %v == %s
 		if !hash && !plus {
-			f.format(x, normal, e)
+			b = f.append(b, x, normal, e)
 			break
 		}
 
@@ -922,31 +955,39 @@ func (x *Big) Format(s fmt.State, c rune) {
 		return
 	}
 
-	var formatted string
-	if tmpbuf {
-		formatted = f.w.(*strings.Builder).String()
-	}
-
 	// Need padding out to width.
-	if f.n < int64(width) {
-		switch pad := int64(width) - f.n; {
-		case dash:
-			io.CopyN(s, spaceReader{}, pad)
-		case lpZero:
-			// Like the fmt package, put the zeros after the sign.
-			if formatted != "" && strings.IndexByte("+- ", formatted[0]) >= 0 {
-				io.WriteString(s, formatted[:1])
-				formatted = formatted[1:]
+	switch pad := width - len(b) - f.zeros; {
+	case pad <= 0:
+	case dash:
+		b = appendRepeat(b, ' ', pad)
+	case lpZero:
+		// Like the fmt package, put the zeros after the sign.
+		signed := 0
+		if len(b) > 0 && strings.IndexByte("+- ", b[0]) >= 0 {
+			signed = 1
+		}
+		f.at += pad
+		b = insertRepeat(b, signed, '0', pad)
+	default:
+		f.at += pad
+		b = insertRepeat(b, 0, ' ', pad)
+	}
+	if f.zeros > 0 {
+		if _, err := s.Write(b[:f.at]); err != nil {
+			return
+		}
+		b = b[f.at:]
+		var zeros [4096]byte
+		fill(zeros[:], '0')
+		for f.zeros > 0 {
+			n := min(f.zeros, len(zeros))
+			if _, err := s.Write(zeros[:n]); err != nil {
+				return
 			}
-			io.CopyN(s, zeroReader{}, pad)
-		case lpSpace:
-			io.CopyN(s, spaceReader{}, pad)
+			f.zeros -= n
 		}
 	}
-
-	if tmpbuf {
-		io.WriteString(s, formatted)
-	}
+	s.Write(b)
 }
 
 // FMA sets z to (x * y) + u without any intermediate rounding.
@@ -1165,14 +1206,7 @@ func (v Big) MarshalText() ([]byte, error) {
 	if debug {
 		x.validate()
 	}
-	var (
-		b = new(bytes.Buffer)
-		f = formatter{w: b, prec: x.Precision()}
-		e = x.Context.OperatingMode.exponentMarker()
-	)
-	b.Grow(x.Precision())
-	f.format(x, normal, e)
-	return b.Bytes(), nil
+	return x.appendString(make([]byte, 0, x.Precision()+maxOverhead)), nil
 }
 
 // Max returns the greater argument, breaking numeric ties with CmpTotal.
@@ -1640,9 +1674,9 @@ func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	// but adapted for base-10 decimals.
 
 	const expMask = 1<<11 - 1
-	bits := math.Float64bits(x)
-	mantissa := bits & (1<<52 - 1)
-	exp := int((bits >> 52) & expMask)
+	raw := math.Float64bits(x)
+	mantissa := raw & (1<<52 - 1)
+	exp := int((raw >> 52) & expMask)
 	if exp == 0 { // denormal
 		exp -= 1022
 	} else { // normal
@@ -1655,27 +1689,29 @@ func (mode OperatingMode) setFloat64(z *Big, x float64) *Big {
 	}
 
 	shift := 52 - exp
-	for mantissa&1 == 0 && shift > 0 {
-		mantissa >>= 1
-		shift--
+	if shift > 0 {
+		n := min(shift, bits.TrailingZeros64(mantissa))
+		mantissa >>= uint(n)
+		shift -= n
 	}
 
 	z.exp = 0
-	z.form = finite | form(bits>>63)
-
+	z.form = finite | form(raw>>63)
 	if shift > 0 {
+		// 5^shift = 10^shift / 2^shift.
+		if p, ok := arith.Pow10(uint64(shift)); ok {
+			if hi, lo := bits.Mul64(mantissa, p>>uint(shift)); hi == 0 && lo != c.Inflated {
+				return z.setTriple(lo, z.form, -shift)
+			}
+		}
 		z.unscaled.SetUint64(uint64(shift))
 		z.unscaled.Exp(c.FiveInt, &z.unscaled, nil)
 		arith.Mul(&z.unscaled, &z.unscaled, mantissa)
 		z.exp = -shift
 	} else {
-		// TODO(eric): figure out why this doesn't work for
-		// _some_ numbers. See
-		// https://github.com/ericlagergren/decimal/issues/89
-		//
-		// z.compact = mantissa << uint(-shift)
-		// z.precision = arith.Length(z.compact)
-
+		if bits.Len64(mantissa)-shift <= 64 {
+			return z.setTriple(mantissa<<uint(-shift), z.form, 0)
+		}
 		z.compact = c.Inflated
 		z.unscaled.SetUint64(mantissa)
 		z.unscaled.Lsh(&z.unscaled, uint(-shift))
@@ -1791,7 +1827,15 @@ var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|([
 // SetString will only return (nil, false) if a library error
 // occurs. In general, it safe to ignore the bool result.
 func (z *Big) SetString(s string) (*Big, bool) {
-	switch z.scan(&byteScanner{s: s}) {
+	// Copy a short string to the stack rather than the heap.
+	var short [64]byte
+	b := short[:]
+	if len(s) > len(short) {
+		b = []byte(s)
+	} else {
+		b = b[:copy(b, s)]
+	}
+	switch z.scan(&byteScanner{b: b}) {
 	case nil:
 	case io.EOF, io.ErrUnexpectedEOF:
 		// A string is a complete input. Empty and truncated literals
@@ -1873,14 +1917,12 @@ func (x *Big) String() string {
 	if x == nil {
 		return "<nil>"
 	}
-	var (
-		b = new(strings.Builder)
-		f = formatter{w: b, prec: x.Precision()}
-		e = x.Context.OperatingMode.exponentMarker()
-	)
-	b.Grow(x.Precision())
-	f.format(x, normal, e)
-	return b.String()
+	var short [shortFormat]byte
+	b := short[:0]
+	if n := x.Precision() + maxOverhead; n > len(short) {
+		b = make([]byte, 0, n)
+	}
+	return string(x.appendString(b))
 }
 
 // Sub sets z to x - y and returns z.
@@ -1897,6 +1939,11 @@ func (z *Big) UnmarshalJSON(data []byte) error {
 	case bytes.Equal(data, []byte("null")):
 		return nil
 	case len(data) > 0 && data[0] == '"':
+		// Unescaped strings can be parsed directly. Keep json.Unmarshal
+		// for escapes and its syntax errors on malformed input.
+		if bytes.IndexByte(data, '\\') < 0 && json.Valid(data) {
+			return z.UnmarshalText(data[1 : len(data)-1])
+		}
 		var s string
 		if err := json.Unmarshal(data, &s); err != nil {
 			return err

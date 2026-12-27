@@ -81,6 +81,9 @@ func (c Context) add(z, x *Big, xform form, y *Big, yform form) form {
 	if sign, ok := c.tryTinyAdd(z, hi, hisign, lo, losign); ok {
 		return sign
 	}
+	if !hi.isZero() && c.excessPadding(uint64(hi.exp)-uint64(lo.exp), x, y) {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0).form
+	}
 
 	var sign form
 	if hi.isCompact() {
@@ -130,7 +133,7 @@ func (c Context) add(z, x *Big, xform form, y *Big, yform form) form {
 // tryTinyAdd reports whether the "tiny" addition was performed.
 func (c Context) tryTinyAdd(z *Big, X *Big, Xsign form, Y *Big, Ysign form) (form, bool) {
 	// Replacing Y by a sticky digit requires a final precision rounding.
-	if c.OperatingMode == Go || X.isZero() {
+	if c.OperatingMode == Go || c.precision() == UnlimitedPrecision || X.isZero() {
 		return 0, false
 	}
 
@@ -147,6 +150,10 @@ func (c Context) tryTinyAdd(z *Big, X *Big, Xsign form, Y *Big, Ysign form) (for
 
 	if Y.adjusted() >= exp {
 		return 0, false
+	}
+
+	if c.excessPadding(uint64(X.exp)-uint64(exp), X, Y) {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0).form, true
 	}
 
 	var tiny uint64
@@ -173,6 +180,28 @@ func (c Context) addCompact(z *Big, X0 uint64, Xsign form, Y uint64, Ysign form,
 	// Test whether X0 * 10^shift fits inside a uint64. If not,
 	// fall back to big.Ints.
 	X, ok := arith.MulPow10(X0, shift)
+	if !ok && arith.Safe(shift) {
+		// The shifted operand fits in two words and exceeds Y.
+		p, _ := arith.Pow10(shift)
+		hi, lo := bits.Mul64(X0, p)
+		var carry uint64
+		if Xsign == Ysign {
+			lo, carry = bits.Add64(lo, Y, 0)
+			hi += carry
+		} else {
+			lo, carry = bits.Sub64(lo, Y, 0)
+			hi -= carry
+		}
+		if hi == 0 && lo != cst.Inflated {
+			z.compact = lo
+			z.precision = arith.Length(lo)
+		} else {
+			arith.Set(&z.unscaled, hi, lo)
+			z.compact = cst.Inflated
+			z.precision = arith.BigLength(&z.unscaled)
+		}
+		return Xsign
+	}
 	if !ok {
 		X0 := z.unscaled.SetUint64(X0)
 		X := arith.MulBigPow10(X0, X0, shift)
@@ -432,7 +461,7 @@ func (c Context) Atan(z, x *Big) *Big {
 // angleApprox sets z to the correctly rounded value of an irrational number.
 // f evaluates it in a context without exponent limits.
 func (c Context) angleApprox(z *Big, f func(ctx Context, v *Big)) *Big {
-	if c.precision() == UnlimitedPrecision {
+	if c.precision() > MaxPrecision-constGuard {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 	if v := c.roundApprox(z, func(v *Big, digits int) {
@@ -493,20 +522,20 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 		return z
 	}
 
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
+	ysign := y.form & signbit
 	switch {
-	// Special values.
+	case y.Sign() == 0 && !x.Signbit(), x.IsInf(+1) && !y.IsInf(0):
+		// Atan2(±0, x >= +0) = ±0
+		// Atan2(y, +Inf)     = ±0
+		return c.fix(z.setZero(ysign, 0))
 	case x.isSpecial(), x.isZero(), y.isSpecial(), y.isZero():
-		// Save the signbit in case z == y.
-		sb := y.form & signbit
-		ctx.atan2Specials(z, x, y)
-		z.form |= sb
+		return c.angleApprox(z, func(ctx Context, v *Big) {
+			ctx.atan2Specials(v, x, y)
+			v.form |= ysign
+		})
 	default:
 		return c.atan2(z, y, x)
 	}
-	return c.round(c.fix(z))
 }
 
 // atan2 sets z to the correctly rounded angle for finite nonzero operands.
@@ -549,31 +578,22 @@ func (c Context) atan2(z, y, x *Big) *Big {
 	})
 }
 
-// atan2Specials handles atan2 special cases.
+// atan2Specials approximates the irrational special cases of atan2.
 //
 // Rounding and sign handling are performed by Atan2.
 func (c Context) atan2Specials(z, x, y *Big) *Big {
-	xs := x.Sign()
 	if y.Sign() == 0 {
-		if xs >= 0 && !x.Signbit() {
-			// Atan2(0, x >= +0)  = ±0
-			return z.setZero(0, 0)
-		}
 		// Atan2(0, x <= -0) = ±pi
 		return c.pi(z)
 	}
-	if xs == 0 {
+	if x.Sign() == 0 {
 		// Atan2(y, 0) = ±pi/2
 		return c.pi2(z)
 	}
 	if x.IsInf(0) {
 		if x.IsInf(+1) {
-			if y.IsInf(0) {
-				// Atan2(±Inf, +Inf) = ±pi/4
-				return c.Quo(z, c.pi(z), four.get())
-			}
-			// Atan2(y, +Inf) = ±0
-			return z.SetUint64(0)
+			// Atan2(±Inf, +Inf) = ±pi/4
+			return c.Quo(z, c.pi(z), four.get())
 		}
 		if y.IsInf(0) {
 			// Atan2(±Inf, -Inf) = ±3 * pi/4
@@ -635,13 +655,10 @@ func (c Context) constant(z *Big, f func(ctx Context, v *Big)) *Big {
 	if z.invalidContext(c) {
 		return z
 	}
-	if c.precision() > MaxPrecision-constGuard {
-		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
-	}
 	return c.angleApprox(z, f)
 }
 
-// constGuard bounds the extra digits used to evaluate a constant.
+// constGuard bounds the extra digits used to evaluate an irrational number.
 const constGuard = 32
 
 // constMargin is the number of digits by which an approximation of a
@@ -740,6 +757,12 @@ func (c Context) expRange(z, x *Big) bool {
 			return true
 		}
 		z.SetInf(false)
+		return true
+	}
+
+	// Every other result is irrational and needs guard digits.
+	if c.Precision > MaxPrecision-constGuard {
+		c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 		return true
 	}
 
@@ -1025,14 +1048,16 @@ func (c Context) Log(z, x *Big) *Big {
 // if ten. The result must be irrational, so that more digits always settle
 // the rounding decision.
 func (c Context) logRounded(z, x *Big, ten bool) *Big {
-	if c.precision() == UnlimitedPrecision {
+	if c.precision() > MaxPrecision-constGuard {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 	c = c.halfEven()
-	c.roundApprox(z, func(v *Big, digits int) {
+	if v := c.roundApprox(z, func(v *Big, digits int) {
 		approxLog(v, x, digits+1, ten)
 		v.Context.Conditions |= Inexact | Rounded // even for a cached constant
-	})
+	}); v != nil {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+	}
 	return z
 }
 
@@ -1595,6 +1620,12 @@ func (c Context) powUint64(z, x *Big, y uint64) *Big {
 
 // powDec sets z = x**y for a decimal y.
 func (c Context) powDec(z, x, y *Big) *Big {
+	// The result is irrational or rounded, and its logarithm needs up to
+	// powGuard more digits.
+	const powGuard = 5 + 22
+	if c.precision() > MaxPrecision-constGuard-powGuard {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
+	}
 	if z == y {
 		y = getDec(c).Copy(y)
 		defer putDec(y)
@@ -1658,6 +1689,9 @@ func (c Context) Quantize(z *Big, n int) *Big {
 	if z.Precision()+shift > c.precision() {
 		return c.OperatingMode.setNaN(z, InvalidOperation, qnan, quantprec)
 	}
+	if shift > 0 && c.excessPadding(uint64(shift), z, z) {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+	}
 
 	z.exp = n
 	if shift > 0 {
@@ -1682,8 +1716,7 @@ func (c Context) Quantize(z *Big, n int) *Big {
 			if z.isCompact() {
 				z.unscaled.SetUint64(z.compact)
 			}
-			var r big.Int
-			z.quoBig(m, &z.unscaled, neg, arith.BigPow10(uint64(-shift)), 0, &r)
+			z.quoBig(m, &z.unscaled, neg, arith.BigPow10(uint64(-shift)), 0)
 		}
 
 		// Division normalizes a carry by raising the exponent. Quantize
@@ -1809,11 +1842,10 @@ func (c Context) Quo(z, x, y *Big) *Big {
 	// and then to Etiny can turn a non-tie into a tie.
 	exp := max(adj-prec+1, c.etiny())
 	shift := ideal - exp
-	// A terminating ratio of nonzero uint64 coefficients needs at
-	// most 63 decimal places. Avoid padding it to the full precision
-	// only to remove the same zeros after division.
-	if xb == nil && shift > 63 {
-		if n, ok := terminatingScale(x.compact, y.compact); ok {
+	// For wide quotients avoid scaling up only to strip trailing
+	// zeros. Never add places beyond the precision or Etiny limit.
+	if xb == nil && prec > arith.MaxLength && shift > 0 {
+		if n, ok := terminatingScale(x.compact, y.compact); ok && n < shift {
 			shift = n
 			exp = ideal - n
 		}
@@ -1843,8 +1875,7 @@ func (c Context) Quo(z, x, y *Big) *Big {
 		} else if shift < 0 {
 			yb = arith.MulBigPow10(alias(&z.unscaled, xb), yb, uint64(-shift))
 		}
-		var r big.Int
-		exact = z.quoBig(m, xb, x.form, yb, y.form, &r)
+		exact = z.quoBig(m, xb, x.form, yb, y.form)
 	}
 	if !exact && m == unnecessary {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, quotermexp)
@@ -1958,7 +1989,6 @@ func (z *Big) quoBig(
 	m RoundingMode,
 	x *big.Int, xneg form,
 	y *big.Int, yneg form,
-	r *big.Int,
 ) bool {
 	// A rounded product often spans two words but has a compact
 	// quotient. Read both operands before writing an aliased result.
@@ -1983,12 +2013,16 @@ func (z *Big) quoBig(
 	z.compact = cst.Inflated
 	z.form = xneg ^ yneg
 
-	// Rounding compares twice the remainder with the original divisor.
-	// The quotient may overwrite it, including when scaling used z as scratch.
+	// math/big allocates a new quotient when it would overwrite an
+	// operand. Divide into scratch storage instead and copy the result.
+	tmp := intPool.Get().(*[2]big.Int)
+	defer intPool.Put(tmp)
+	q, r := tmp[0].QuoRem(x, y, &tmp[1])
 	if y == &z.unscaled {
+		// Rounding compares twice the remainder with the original divisor.
 		y = new(big.Int).Set(y)
 	}
-	q, r := z.unscaled.QuoRem(x, y, r)
+	q = z.unscaled.Set(q)
 	if r.Sign() == 0 {
 		z.norm()
 		return true
@@ -2006,7 +2040,7 @@ func (z *Big) quoBig(
 	if r.IsUint64() && y.IsUint64() && rv <= math.MaxUint64/2 {
 		rc = arith.Cmp(rv*2, y.Uint64())
 	} else {
-		rc = r.Mul(r, cst.TwoInt).CmpAbs(y)
+		rc = r.Lsh(r, 1).CmpAbs(y)
 	}
 
 	if m.needsIncBig(q, rc, xneg == yneg) {
@@ -2081,6 +2115,9 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 // QuoRem sets z to the quotient x / y and r to the remainder x % y, such that
 // x = z * y + r, and returns the pair (z, r).
 //
+// A finite remainder is exact. Unlike the result of Rem, it is not rounded to
+// the precision or the exponent limits, since that would break the identity.
+//
 // For infinities, NaNs and division by zero, z and r are the results of
 // QuoInt and Rem. If the quotient has more digits than the precision, both
 // are NaN and signal DivisionImpossible.
@@ -2151,6 +2188,19 @@ func (c Context) quorem(z0, z1, x, y *Big) (*Big, *Big) {
 		}
 		if z0 != nil {
 			z0.setZero(sign, 0)
+		}
+		return z0, z1
+	}
+
+	pad := uint64(x.exp) - uint64(y.exp)
+	if x.exp < y.exp {
+		pad = -pad
+	}
+	if c.excessPadding(pad, x, y) {
+		for _, z := range []*Big{z0, z1} {
+			if z != nil {
+				c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+			}
 		}
 		return z0, z1
 	}
@@ -2267,6 +2317,59 @@ func (c Context) Reduce(z *Big) *Big {
 	return c.reduceTo(z, c.maxExponent())
 }
 
+// stripZeros divides an inflated coefficient by the largest power of ten
+// that leaves it integral, without raising the exponent past limit.
+func (z *Big) stripZeros(limit int) {
+	// 10^n divides only multiples of 2^n.
+	n := min(int(z.unscaled.TrailingZeroBits()), z.precision-1)
+	if n == 0 || z.exp >= limit {
+		return
+	}
+	if room := subExp(limit, z.exp); n > room {
+		n = room
+	}
+	tmp := intPool.Get().(*[2]big.Int)
+	defer intPool.Put(tmp)
+	q, r := &tmp[0], &tmp[1]
+
+	// Find the zeros of a long coefficient one binary digit of n at a
+	// time, but only once its low digits show that there are many.
+	const word = arith.PowTabLen - 1
+	low, _ := arith.Pow10(word)
+	if n > 4*word && arith.ModWord(&z.unscaled, low) == 0 {
+		for k := 1 << uint(bits.Len(uint(n))-1); k > word; k >>= 1 {
+			if k > n {
+				continue
+			}
+			q.QuoRem(&z.unscaled, arith.BigPow10(uint64(k)), r)
+			if r.Sign() == 0 {
+				z.unscaled.Set(q)
+				z.exp += k
+				z.precision -= k
+				n -= k
+			}
+		}
+	}
+	// Remove the rest by the word, which divides in place.
+	for n > 0 {
+		k := min(n, word)
+		m := arith.ModWord(&z.unscaled, low)
+		if m != 0 {
+			i := 0
+			for ; i < k && m%10 == 0; i++ {
+				m /= 10
+			}
+			k, n = i, i
+		}
+		if k > 0 {
+			z.unscaled.QuoRem(&z.unscaled, arith.BigPow10(uint64(k)), r)
+			z.exp += k
+			z.precision -= k
+		}
+		n -= k
+	}
+}
+
 // reduceTo removes trailing zeros without raising the exponent past limit.
 func (c Context) reduceTo(z *Big, limit int) *Big {
 	if z.isSpecial() {
@@ -2286,39 +2389,7 @@ func (c Context) reduceTo(z *Big, limit int) *Big {
 			return z
 		}
 
-		var r big.Int
-		for z.precision >= 20 && z.exp+6 <= limit {
-			z.unscaled.QuoRem(&z.unscaled, cst.OneMillionInt, &r)
-			if r.Sign() != 0 {
-				// TODO(eric): which is less expensive? Copying
-				// z.unscaled into a temporary or reconstructing
-				// if we can't divide by N?
-				z.unscaled.Mul(&z.unscaled, cst.OneMillionInt)
-				z.unscaled.Add(&z.unscaled, &r)
-				break
-			}
-			z.exp += 6
-			z.precision -= 6
-
-			// Try to avoid reconstruction for odd numbers.
-			if z.unscaled.Bit(0) != 0 {
-				break
-			}
-		}
-
-		for z.precision >= 20 && z.exp < limit {
-			z.unscaled.QuoRem(&z.unscaled, cst.TenInt, &r)
-			if r.Sign() != 0 {
-				z.unscaled.Mul(&z.unscaled, cst.TenInt)
-				z.unscaled.Add(&z.unscaled, &r)
-				break
-			}
-			z.exp++
-			z.precision--
-			if z.unscaled.Bit(0) != 0 {
-				break
-			}
-		}
+		z.stripZeros(limit)
 
 		if z.precision >= 20 {
 			return z.norm()
@@ -2335,6 +2406,24 @@ func (c Context) reduceTo(z *Big, limit int) *Big {
 		z.exp++
 	}
 	return z
+}
+
+// scaledRem returns (x * 10^shift) mod y for nonzero y.
+func scaledRem(x uint64, shift uint, y uint64) uint64 {
+	r, p := x%y, 10%y
+	// Both factors are less than y, so every quotient fits a word.
+	for {
+		if shift&1 != 0 {
+			hi, lo := bits.Mul64(r, p)
+			_, r = bits.Div64(hi, lo, y)
+		}
+		shift >>= 1
+		if shift == 0 {
+			return r
+		}
+		hi, lo := bits.Mul64(p, p)
+		_, p = bits.Div64(hi, lo, y)
+	}
 }
 
 // Rem sets z to the remainder x % y.
@@ -2364,6 +2453,13 @@ func (c Context) Rem(z, x, y *Big) *Big {
 		if x.isZero() {
 			// 0 / y
 			return c.fix(z.setZero(x.form&signbit, min(x.exp, y.exp)))
+		}
+		// If the integer quotient must fit, compute just the remainder.
+		// At equality it may have an extra digit, so use the full path.
+		if shift := x.exp - y.exp; shift >= arith.PowTabLen &&
+			x.isCompact() && y.isCompact() && subExp(x.adjusted(), y.adjusted()) < c.precision() {
+			r := scaledRem(x.compact, uint(shift), y.compact)
+			return c.finish(z.setTriple(r, x.form&signbit, y.exp))
 		}
 		// TODO(eric): See if we can get rid of tmp. See issue
 		// #72.
@@ -2414,6 +2510,14 @@ func (c Context) Round(z *Big) *Big {
 }
 
 func (c Context) finish(z *Big) *Big {
+	// Most results already fit, in which case fix and round do nothing.
+	if !z.isSpecial() && !c.Clamp {
+		p := z.Precision()
+		adj := addExp(z.exp, p-1)
+		if adj <= c.emax() && adj >= c.emin() && (p <= c.precision() || c.OperatingMode == Go) {
+			return z
+		}
+	}
 	c.fix(z)
 	if c.OperatingMode == Go {
 		return z
@@ -2465,6 +2569,9 @@ func (c Context) RoundToInt(z *Big) *Big {
 // It behaves like RoundToInt without raising Inexact or Rounded. Conditions
 // already set on z are preserved.
 func (c Context) RoundToIntegralValue(z *Big) *Big {
+	if z == nil {
+		return c.invalidOperand(z)
+	}
 	old := z.Context.Conditions
 	c.RoundToInt(z)
 	z.Context.Conditions = old | (z.Context.Conditions &^ (Inexact | Rounded))
@@ -2513,8 +2620,68 @@ func (c Context) shiftr(z *Big, n uint64) bool {
 		z.unscaled.SetUint64(z.compact)
 		z.compact = cst.Inflated
 	}
-	var r big.Int
-	return z.quoBig(m, &z.unscaled, z.form, arith.BigPow10(n), 0, &r)
+	// math/big allocates a copy of any divisor longer than a word.
+	// Dividing a short coefficient by at most three words is faster.
+	if bits.UintSize == 64 && n <= 3*(arith.PowTabLen-1) {
+		if b := z.unscaled.BitLen(); b > 128 && b <= shiftrWords*64 {
+			return z.shiftrShort(m, n)
+		}
+	}
+	return z.quoBig(m, &z.unscaled, z.form, arith.BigPow10(n), 0)
+}
+
+// shiftrWords is the longest coefficient that shiftrShort accepts.
+const shiftrWords = 8
+
+// shiftrShort is shiftr for an inflated z of at most shiftrWords 64-bit
+// words and 0 < n <= z.Precision(). It divides by one word at a time,
+// starting with the lowest digits.
+func (z *Big) shiftrShort(m RoundingMode, n uint64) bool {
+	// Work on a copy. Dividing in place would leave a shallow copy of z
+	// with leading zero words, which math/big does not permit.
+	var buf [shiftrWords]big.Word
+	w := buf[:copy(buf[:], z.unscaled.Bits())]
+	var r, d uint64
+	sticky := false
+	for n > 0 {
+		k := n
+		if k > arith.PowTabLen-1 {
+			k = arith.PowTabLen - 1
+		}
+		n -= k
+		sticky = sticky || r != 0
+		d, _ = arith.Pow10(k)
+		r = 0
+		for i := len(w) - 1; i >= 0; i-- {
+			var q uint64
+			q, r = bits.Div64(r, uint64(w[i]), d)
+			w[i] = big.Word(q)
+		}
+		for len(w) > 0 && w[len(w)-1] == 0 {
+			w = w[:len(w)-1]
+		}
+	}
+	z.unscaled.SetBits(append(z.unscaled.Bits()[:0], w...))
+	z.norm()
+	if r == 0 && !sticky {
+		return true
+	}
+	z.Context.Conditions |= Inexact | Rounded
+	// d is even, and any earlier digit breaks a tie.
+	rc := arith.Cmp(r, d/2)
+	if rc == 0 && sticky {
+		rc = 1
+	}
+	if m.needsIncBig(&z.unscaled, rc, z.form&signbit == 0) {
+		p := z.precision
+		arith.Add(&z.unscaled, &z.unscaled, 1)
+		if z.norm(); z.precision != p {
+			z.unscaled.Quo(&z.unscaled, cst.TenInt)
+			z.exp++
+			z.norm()
+		}
+	}
+	return false
 }
 
 // Sqrt sets z to the square root of x and returns z.

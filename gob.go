@@ -19,11 +19,9 @@ func (x *Big) GobEncode() ([]byte, error) {
 	}
 	v := *x
 	v.Context = Context{} // Go mode omits the sign of a NaN.
-	text, err := v.MarshalText()
-	if err != nil {
-		return nil, err
-	}
-	return append([]byte{gobVersion}, text...), nil
+	b := make([]byte, 1, 1+v.Precision()+maxOverhead)
+	b[0] = gobVersion
+	return v.appendString(b), nil
 }
 
 // GobDecode implements gob.GobDecoder. It keeps z's Context. Invalid input

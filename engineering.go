@@ -46,12 +46,8 @@ func (x *Big) EngineeringString() string {
 		if exp > adj {
 			return x.String()
 		}
-		var digits []byte
-		if x.isCompact() {
-			digits = formatCompact(x.compact)
-		} else {
-			digits = formatUnscaled(&x.unscaled)
-		}
+		var buf [shortFormat]byte
+		digits := x.appendCoefficient(buf[:0])
 		n := 1 + shift
 		if len(digits) <= n {
 			b.Write(digits)
