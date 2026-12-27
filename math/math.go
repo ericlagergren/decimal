@@ -193,7 +193,7 @@ func Pi(z *decimal.Big) *decimal.Big {
 	return z.Context.Pi(z)
 }
 
-// Pi sets z to the mathematical constant pi and returns z.
+// Pow sets z to x**y and returns z.
 func Pow(z, x, y *decimal.Big) *decimal.Big {
 	return z.Context.Pow(z, x, y)
 }

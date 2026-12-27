@@ -785,6 +785,11 @@ func (x *Big) Float(z *big.Float) *big.Float {
 // in the decimal number. Given %f, however, precision is the number of digits
 // following the radix.
 //
+// %f and %g write every zero between the digits and the radix, so the length of
+// the output is proportional to the exponent. Do not use them for untrusted
+// input without checking Scale. A number whose plain form is longer than the
+// largest int is written in scientific notation instead.
+//
 // Format honors all flags (such as '+' and ' ') in the same manner as the fmt
 // package, except for '#'. Unless used in conjunction with %v, %q, or %p, the
 // '#' flag will be ignored; decimals have no defined hexadeximal or octal
@@ -860,11 +865,31 @@ func (x *Big) Format(s fmt.State, c rune) {
 	case 'e', 'E':
 		f.format(x, sci, byte(c))
 	case 'f', 'F':
+		if places := 0; x.IsFinite() {
+			if hasPrec {
+				places = prec
+			}
+			if !x.plainFits(places, hasPrec) {
+				f.prec = x.Precision()
+				f.format(x, sci, e)
+				break
+			}
+		}
 		if hasPrec && x.IsFinite() {
 			// %f's precision means "number of digits after the radix"
 			f.fixed = true
 			if x.isZero() {
 				f.prec = -prec // regardless of x's exponent
+			} else if x.exp >= 0 {
+				// Every digit is retained. Write the zeros separately
+				// instead of extending the coefficient with them.
+				f.prec = x.Precision()
+				f.format(x, plain, noE)
+				if prec > 0 {
+					f.WriteByte('.')
+					f.writeZeros(prec)
+				}
+				break
 			} else if adj := x.exp + x.Precision(); adj > -prec {
 				f.prec = prec + adj
 			} else if x.Context.RoundingMode.needsInc(0, x.CmpAbs(New(5, prec+1)), !x.Signbit()) {
@@ -881,6 +906,10 @@ func (x *Big) Format(s fmt.State, c rune) {
 		f.format(x, plain, noE)
 	case 'g', 'G':
 		// %g's precision means "number of significant digits"
+		if x.IsFinite() && !x.plainFits(max(prec-x.Precision(), 0), false) {
+			f.format(x, sci, e)
+			break
+		}
 		f.format(x, plain, noE)
 
 	// Make sure we return from the following two cases.

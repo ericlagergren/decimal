@@ -133,7 +133,7 @@ func (c Context) add(z, x *Big, xform form, y *Big, yform form) form {
 // tryTinyAdd reports whether the "tiny" addition was performed.
 func (c Context) tryTinyAdd(z *Big, X *Big, Xsign form, Y *Big, Ysign form) (form, bool) {
 	// Replacing Y by a sticky digit requires a final precision rounding.
-	if c.OperatingMode == Go || X.isZero() {
+	if c.OperatingMode == Go || c.precision() == UnlimitedPrecision || X.isZero() {
 		return 0, false
 	}
 
@@ -486,7 +486,7 @@ func (c Context) Atan(z, x *Big) *Big {
 // angleApprox sets z to the correctly rounded value of an irrational number.
 // f evaluates it in a context without exponent limits.
 func (c Context) angleApprox(z *Big, f func(ctx Context, v *Big)) *Big {
-	if c.precision() == UnlimitedPrecision {
+	if c.precision() > MaxPrecision-constGuard {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 	if v := c.roundApprox(z, func(v *Big, digits int) {
@@ -623,28 +623,7 @@ func (c Context) prepAtan(z, x *Big) (y, ySq, ySqPlus1 *Big, segment, halved int
 	// when the ctx is large, a larger r value
 	// compared to 8 is every effective
 	xf, _ := z.Float64()
-	xf = math.Abs(xf)
-	// the formula simple but works a bit better then a fixed value (8)
-	r := math.Max(0, math.Ceil(0.31554321636851*math.Pow(float64(c.Precision), 0.654095561044508)))
-	var p float64
-
-	// maxPrec is the largest precision value we can use bit shifts instead of
-	// math.Pow which is more expensive.
-	const maxPrec = 3286
-	if c.Precision <= maxPrec {
-		p = 1 / float64(uint64(1)<<uint64(r))
-	} else {
-		p = math.Pow(2, -r)
-	}
-	halved = int(math.Ceil(math.Log(xf/p) / math.Ln2))
-
-	// if the value is already less than 1/(2^r) then halfed
-	// will be negative and we don't need to apply
-	// the double angle formula because it would hurt performance
-	// so we'll set halfed to zero
-	if halved < 0 {
-		halved = 0
-	}
+	halved = atanHalvings(c.Precision, math.Abs(xf))
 
 	sq := getDec(c)
 	for i := 0; i < halved; i++ {
@@ -660,6 +639,22 @@ func (c Context) prepAtan(z, x *Big) (y, ySq, ySqPlus1 *Big, segment, halved int
 	var x2p1 Big
 	c.Add(&x2p1, &x2, one.get())
 	return z, &x2, &x2p1, segment, halved
+}
+
+// atanHalvings returns how often to halve the angle of 0 <= x <= 1 for a
+// given working precision.
+func atanHalvings(prec int, x float64) int {
+	// the formula simple but works a bit better then a fixed value (8)
+	r := math.Ceil(0.31554321636851 * math.Pow(float64(prec), 0.654095561044508))
+
+	// Halve until x <= 1/(2^r). Compare the exponents, since 2^-r is not a
+	// float64 at large precisions. If x is already small enough, including
+	// when it underflows to zero, the double angle formula would only hurt
+	// performance.
+	if n := math.Ceil(math.Log2(x) + r); n > 0 {
+		return int(n)
+	}
+	return 0
 }
 
 func (c Context) getAtanP(x2 *Big) SplitFunc {
@@ -732,20 +727,20 @@ func (c Context) Atan2(z, y, x *Big) *Big {
 		return z
 	}
 
-	ctx := c.dup()
-	ctx.Precision += defaultExtraPrecision
-
+	ysign := y.form & signbit
 	switch {
-	// Special values.
+	case y.Sign() == 0 && !x.Signbit(), x.IsInf(+1) && !y.IsInf(0):
+		// Atan2(±0, x >= +0) = ±0
+		// Atan2(y, +Inf)     = ±0
+		return c.fix(z.setZero(ysign, 0))
 	case x.isSpecial(), x.isZero(), y.isSpecial(), y.isZero():
-		// Save the signbit in case z == y.
-		sb := y.form & signbit
-		ctx.atan2Specials(z, x, y)
-		z.form |= sb
+		return c.angleApprox(z, func(ctx Context, v *Big) {
+			ctx.atan2Specials(v, x, y)
+			v.form |= ysign
+		})
 	default:
 		return c.atan2(z, y, x)
 	}
-	return c.round(c.fix(z))
 }
 
 // atan2 sets z to the correctly rounded angle for finite nonzero operands.
@@ -788,31 +783,22 @@ func (c Context) atan2(z, y, x *Big) *Big {
 	})
 }
 
-// atan2Specials handles atan2 special cases.
+// atan2Specials approximates the irrational special cases of atan2.
 //
 // Rounding and sign handling are performed by Atan2.
 func (c Context) atan2Specials(z, x, y *Big) *Big {
-	xs := x.Sign()
 	if y.Sign() == 0 {
-		if xs >= 0 && !x.Signbit() {
-			// Atan2(0, x >= +0)  = ±0
-			return z.setZero(0, 0)
-		}
 		// Atan2(0, x <= -0) = ±pi
 		return c.pi(z)
 	}
-	if xs == 0 {
+	if x.Sign() == 0 {
 		// Atan2(y, 0) = ±pi/2
 		return c.pi2(z)
 	}
 	if x.IsInf(0) {
 		if x.IsInf(+1) {
-			if y.IsInf(0) {
-				// Atan2(±Inf, +Inf) = ±pi/4
-				return c.Quo(z, c.pi(z), four.get())
-			}
-			// Atan2(y, +Inf) = ±0
-			return z.SetUint64(0)
+			// Atan2(±Inf, +Inf) = ±pi/4
+			return c.Quo(z, c.pi(z), four.get())
 		}
 		if y.IsInf(0) {
 			// Atan2(±Inf, -Inf) = ±3 * pi/4
@@ -874,13 +860,10 @@ func (c Context) constant(z *Big, f func(ctx Context, v *Big)) *Big {
 	if z.invalidContext(c) {
 		return z
 	}
-	if c.precision() > MaxPrecision-constGuard {
-		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
-	}
 	return c.angleApprox(z, f)
 }
 
-// constGuard bounds the extra digits used to evaluate a constant.
+// constGuard bounds the extra digits used to evaluate an irrational number.
 const constGuard = 32
 
 // e approximates e. The context must round to nearest without exponent
@@ -990,6 +973,11 @@ func (c Context) exp(z, x *Big) *Big {
 			return z.SetBigMantScale(&z.unscaled, -c.etop())
 		}
 		return z.SetInf(false)
+	}
+
+	// Every other result is irrational and needs guard digits.
+	if c.Precision > MaxPrecision-constGuard {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 
 	// Just below 1 the spacing is ten times finer than just above it.
@@ -1232,7 +1220,7 @@ func (e *expg) Term() Term {
 	default:
 		// maxM is the largest m value we can use to compute 4(2m - 3)(2m - 1)
 		// using unsigned integers.
-		const maxM = 1518500252
+		const maxM = 1 << 30
 
 		// 4(2m - 3)(2m - 1) ≡ 16(m - 1)^2 - 4
 		if e.m <= maxM {
@@ -1444,15 +1432,17 @@ func (c Context) Log(z, x *Big) *Big {
 // if ten. The result must be irrational, so that more digits always settle
 // the rounding decision.
 func (c Context) logRounded(z, x *Big, ten bool) *Big {
-	if c.precision() == UnlimitedPrecision {
+	if c.precision() > MaxPrecision-constGuard {
 		return c.OperatingMode.setNaN(z, InvalidOperation|InvalidContext|InsufficientStorage, qnan, 0)
 	}
 	c = c.halfEven()
-	c.roundApprox(z, func(v *Big, digits int) {
+	if v := c.roundApprox(z, func(v *Big, digits int) {
 		ctx := Context{Precision: digits + 3}
 		ctx.log(v, x, ten)
 		v.Context.Conditions |= Inexact | Rounded // even for a cached constant
-	})
+	}); v != nil {
+		return c.OperatingMode.setNaN(z, InvalidOperation|InsufficientStorage, qnan, 0)
+	}
 	return z
 }
 
@@ -3002,6 +2992,9 @@ func (c Context) QuoInt(z, x, y *Big) *Big {
 // QuoRem sets z to the quotient x / y and r to the remainder x % y, such that
 // x = z * y + r, and returns the pair (z, r).
 //
+// A finite remainder is exact. Unlike the result of Rem, it is not rounded to
+// the precision or the exponent limits, since that would break the identity.
+//
 // For infinities, NaNs and division by zero, z and r are the results of
 // QuoInt and Rem. If the quotient has more digits than the precision, both
 // are NaN and signal DivisionImpossible.
@@ -3399,6 +3392,9 @@ func (c Context) RoundToInt(z *Big) *Big {
 // It behaves like RoundToInt without raising Inexact or Rounded. Conditions
 // already set on z are preserved.
 func (c Context) RoundToIntegralValue(z *Big) *Big {
+	if z == nil {
+		return c.invalidOperand(z)
+	}
 	old := z.Context.Conditions
 	c.RoundToInt(z)
 	z.Context.Conditions = old | (z.Context.Conditions &^ (Inexact | Rounded))

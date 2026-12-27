@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -85,5 +86,34 @@ func TestScanSyntax(t *testing.T) {
 	}
 	if err := d.Scan([]byte("NaN")); err != nil || !x.IsNaN(0) {
 		t.Errorf("Scan literal NaN: %v, %v", d.V, err)
+	}
+}
+
+func TestNilReceiver(t *testing.T) {
+	var d *Decimal
+	if v, err := d.Value(); v != nil || err != nil {
+		t.Errorf("Value() = %v, %v, want NULL", v, err)
+	}
+	if err := d.Scan("1"); err == nil {
+		t.Error("Scan into a nil Decimal succeeded")
+	}
+}
+
+func TestValueSmallestExponent(t *testing.T) {
+	const minInt = -int(^uint(0)>>1) - 1
+	x, ok := new(decimal.Big).SetString("1e" + strconv.Itoa(minInt))
+	if !ok || x.Scale() != minInt {
+		t.Fatalf("got %s with scale %d", x, x.Scale())
+	}
+	v, err := (&Decimal{V: x}).Value()
+	if e, ok := err.(*LengthError); !ok || e.Part != "fractional" {
+		t.Errorf("Value() = %v, %v, want a fractional length error", v, err)
+	}
+	v, err = (&Decimal{V: x, Round: true}).Value()
+	if err != nil || v != "0E-16383" {
+		t.Errorf("rounded Value() = %v, %v, want 0E-16383", v, err)
+	}
+	if x.Scale() != minInt {
+		t.Error("Value changed its operand")
 	}
 }

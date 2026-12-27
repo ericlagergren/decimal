@@ -6,6 +6,8 @@ import (
 	"io"
 	"math/big"
 	"strconv"
+
+	"github.com/ericlagergren/decimal/v4/internal/arith"
 )
 
 // allZeros returns true if every character in b is '0'.
@@ -155,10 +157,28 @@ func (f *formatter) writeSign(neg bool) {
 func (f *formatter) writeZeros(n int) {
 	const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
 	for ; n > len(zeros); n -= len(zeros) {
-		f.WriteString(zeros)
+		if _, err := f.WriteString(zeros); err != nil {
+			return
+		}
 	}
 	if n > 0 {
 		f.WriteString(zeros[:n])
+	}
+}
+
+// plainFits reports whether the length of the plain form of a finite x fits in
+// an int. zeros is the number of zeros appended after the radix or, if fixed,
+// the exact number of digits after it.
+func (x *Big) plainFits(zeros int, fixed bool) bool {
+	// Leave room for a sign, a leading zero, the radix and a carry.
+	room := arith.MaxInt - 4 - x.Precision() - zeros
+	switch {
+	case x.exp <= 0 && !fixed:
+		return -room <= x.exp
+	case x.isZero() && fixed:
+		return room >= 0 // regardless of x's exponent
+	default:
+		return max(x.exp, 0) <= room
 	}
 }
 
