@@ -64,6 +64,30 @@ func TestTerminatingQuotientBounds(t *testing.T) {
 	}
 }
 
+func TestTerminatingQuotientDecimal128(t *testing.T) {
+	for _, tc := range []struct {
+		x, y, want string
+		flags      Condition
+	}{
+		{"3", "24", "0.125", 0},
+		{"-1.20", "0.030", "-4E+1", 0},
+		{"1E-6175", "8", "1E-6176", Subnormal | Underflow | Rounded | Inexact},
+		{"1E-6173", "8", "1.25E-6174", Subnormal},
+		{"1", "9223372036854775808", "1.084202172485504434007452800869942E-19", Rounded | Inexact},
+	} {
+		for i := 0; i < 3; i++ {
+			x, _ := new(Big).SetString(tc.x)
+			y, _ := new(Big).SetString(tc.y)
+			z := []*Big{x, y, new(Big)}[i]
+			z.Context.Conditions = Clamped
+			Context128.Quo(z, x, y)
+			if z.String() != tc.want || z.Context.Conditions != tc.flags|Clamped {
+				t.Fatalf("%s/%s dest %d: got %v (%v), want %s (%v)", tc.x, tc.y, i, z, z.Context.Conditions, tc.want, tc.flags|Clamped)
+			}
+		}
+	}
+}
+
 func BenchmarkTerminatingQuotient(b *testing.B) {
 	for _, tc := range []struct {
 		name string
@@ -71,7 +95,7 @@ func BenchmarkTerminatingQuotient(b *testing.B) {
 	}{
 		{"integer", 42, 7}, {"fraction", 3, 24}, {"recurring", 1, 6},
 	} {
-		for _, p := range []int{16, 128, 1024, 4096} {
+		for _, p := range []int{16, 34, 128, 1024, 4096} {
 			b.Run(tc.name+"/"+strconv.Itoa(p), func(b *testing.B) {
 				x, y := New(tc.a, 0), New(tc.d, 0)
 				c := Context{Precision: p}

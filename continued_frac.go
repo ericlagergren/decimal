@@ -52,8 +52,9 @@ type Walliser interface {
 // information on continued fraction representations, see the
 // Lentz function. By default, Wallis carries a few guard digits,
 // stops when consecutive convergents agree beyond the precision of
-// c, and applies c to the result. With a Walliser, it uses c for
-// all operations and the tolerance supplied, if any.
+// c, and applies c to the result. With a Walliser, it uses c without
+// its exponent limits for all operations and the tolerance supplied,
+// if any, and applies the limits to the result.
 // A convergent with a zero denominator is skipped unless it is the last.
 func (c Context) Wallis(z *Big, g Generator) *Big {
 	if cg, ok := g.(Contexter); ok {
@@ -69,6 +70,10 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 	if ws, ok := g.(Walliser); ok {
 		a, a_1, b, b_1, p, eps = ws.Wallis()
 		digits = 0
+		// The numerators and denominators can grow far beyond their quotient.
+		work.MinScale, work.MaxScale = 0, 0
+		work.MinScaleSet, work.MaxScaleSet = false, false
+		work.Clamp = false
 	} else if c.precision() == UnlimitedPrecision {
 		digits = 0
 	} else {
@@ -125,10 +130,7 @@ func (c Context) Wallis(z *Big, g Generator) *Big {
 			break
 		}
 	}
-	if digits > 0 {
-		return c.round(c.fix(z))
-	}
-	return z
+	return c.round(c.fix(z))
 }
 
 // Lentzer, if implemented, allows Generators to provide their own backing
@@ -142,6 +144,7 @@ type Lentzer interface {
 	//
 	// eps should be a sufficiently small decimal, likely 1e-15 or smaller.
 	// A tolerance below the resolution of the Context has no further effect.
+	// If eps is nil, Lentz uses that resolution.
 	//
 	// For more information, refer to "Numerical Recipes in C: The Art of
 	// Scientific Computing" (ISBN 0-521-43105-5), pg 171.
@@ -203,7 +206,8 @@ func (c Context) Lentz(z *Big, g Generator) *Big {
 	var eps *Big
 	if lz, ok := g.(Lentzer); ok {
 		f, Δ, C, D, eps = lz.Lentz()
-	} else {
+	}
+	if eps == nil {
 		eps = New(1, c.precision()+guardDigits)
 	}
 
