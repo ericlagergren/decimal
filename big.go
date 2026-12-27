@@ -1830,7 +1830,15 @@ var Regexp = regexp.MustCompile(`(?i)(([+-]?(\d+\.\d*|\.?\d+)([eE][+-]?\d+)?)|([
 // SetString will only return (nil, false) if a library error
 // occurs. In general, it safe to ignore the bool result.
 func (z *Big) SetString(s string) (*Big, bool) {
-	switch z.scan(&byteScanner{s: s}) {
+	// Copy a short string to the stack rather than the heap.
+	var short [64]byte
+	b := short[:]
+	if len(s) > len(short) {
+		b = []byte(s)
+	} else {
+		b = b[:copy(b, s)]
+	}
+	switch z.scan(&byteScanner{b: b}) {
 	case nil:
 	case io.EOF, io.ErrUnexpectedEOF:
 		// A string is a complete input. Empty and truncated literals
