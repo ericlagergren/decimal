@@ -1944,6 +1944,11 @@ func (z *Big) UnmarshalJSON(data []byte) error {
 	case bytes.Equal(data, []byte("null")):
 		return nil
 	case len(data) > 0 && data[0] == '"':
+		// Unescaped strings can be parsed directly. Keep json.Unmarshal
+		// for escapes and its syntax errors on malformed input.
+		if bytes.IndexByte(data, '\\') < 0 && json.Valid(data) {
+			return z.UnmarshalText(data[1 : len(data)-1])
+		}
 		var s string
 		if err := json.Unmarshal(data, &s); err != nil {
 			return err
